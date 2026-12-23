@@ -5,12 +5,25 @@
  *
  *   {"id": "t-001", "query": "...", "response": "...", "label": "PASS"}
  *
- * `label` is the human verdict and is required for calibration. Optional
- * code-check fields: `must_include`, `must_not_include` (string arrays) and
- * `max_words`. A row with `"must_pass": true` belongs to the regression set.
+ * `label` is the human verdict and is required for calibration. A row with
+ * `"must_pass": true` belongs to the regression set.
+ *
+ * Optional fields:
+ *
+ * - `provisional`: true on a label that is only a draft. `calibrate` doesn't
+ *   accept those until a person confirms them.
+ * - `context`: what the answer had to be based on, a string or an array of
+ *   strings. The judge sees it, so put retrieved passages here for a RAG app.
+ * - `tool_calls`: what an agent did, an array of tool names or of
+ *   {"name": ..., "args": ...}.
+ * - `labels`: what kind of input this is, such as {"feature": "refunds"}. Results
+ *   keep it, so you can read the pass rate of each kind.
+ * - for the code checks: `must_include`, `must_not_include`, `must_call`,
+ *   `must_not_call` (string arrays) and `max_words` (a number).
  */
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 export type Label = "PASS" | "FAIL";
 
@@ -22,8 +35,13 @@ export interface Row {
   critique?: string;
   must_include?: string[];
   must_not_include?: string[];
+  must_call?: string[];
+  must_not_call?: string[];
   max_words?: number;
+  context?: string | string[];
+  tool_calls?: (string | { name: string; [key: string]: unknown })[];
   must_pass?: boolean;
+  provisional?: boolean;
   [key: string]: unknown;
 }
 
@@ -56,7 +74,27 @@ export function jsonlLines(path: string): [number, string][] {
     .filter(([, line]) => trimSpace(line) !== "");
 }
 
-export function loadJsonl(path: string, requireLabel = false): Row[] {
+const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((v) => typeof v === "string");
+
+/** Report a wrong type with its line number, before a run spends anything on it. */
+function checkOptionalFields(row: Record<string, unknown>, where: string): void {
+  const need = (field: string, ok: boolean, type: string) => {
+    if (!ok) throw new Error(where + ": '" + field + "' must be " + type);
+  };
+  for (const field of ["must_include", "must_not_include", "must_call", "must_not_call"]) {
+    if (typeof row[field] === "string") row[field] = [row[field]]; // one string is a list of one
+    need(field, row[field] == null || strings(row[field]), "a list of strings");
+  }
+  const { max_words: limit, must_pass: mustPass, provisional, context, tool_calls: calls } = row;
+  need("max_words", limit == null || (typeof limit === "number" && limit >= 0), "a number");
+  need("must_pass", mustPass === undefined || typeof mustPass === "boolean", "true or false");
+  need("provisional", provisional === undefined || typeof provisional === "boolean", "true or false");
+  need("context", context == null || typeof context === "string" || strings(context), "a string or a list of strings");
+  const isCall = (c: unknown) => typeof c === "string" || typeof (c as { name?: unknown } | null)?.name === "string";
+  need("tool_calls", calls == null || (Array.isArray(calls) && calls.every(isCall)), "a list of tool names, or of objects with a 'name'");
+}
+
+export function loadJsonl(path: string, requireLabel = false, fields: string[] = ["id", "query", "response"]): Row[] {
   const rows: Row[] = [];
   const seen = new Set<string>();
   jsonlLines(path).forEach(([lineno, line]) => {
@@ -68,7 +106,7 @@ export function loadJsonl(path: string, requireLabel = false): Row[] {
       throw new Error(where + ": not valid JSON");
     }
     if (row === null || typeof row !== "object" || Array.isArray(row)) throw new Error(where + ": each line must be a JSON object");
-    for (const field of ["id", "query", "response"] as const) {
+    for (const field of fields) {
       if (typeof row[field] !== "string") throw new Error(where + ": '" + field + "' must be a string");
     }
     // JSON-quoted, so an id can't start an output line of its own.
@@ -81,6 +119,7 @@ export function loadJsonl(path: string, requireLabel = false): Row[] {
     } else if (requireLabel) {
       throw new Error(where + ": 'label' is required here");
     }
+    checkOptionalFields(row, where);
     rows.push(row);
   });
   if (rows.length === 0) throw new Error(path + ": no rows");
@@ -103,6 +142,20 @@ export function dumps(value: unknown, indent?: number): string {
 
 export function writeJsonl(path: string, rows: unknown[]): void {
   writeFileSync(path, rows.map((r) => dumps(r) + "\n").join(""));
+}
+
+/**
+ * An unused folder name for one run, such as runs/20260131T101500Z-eval. The
+ * caller creates it once there is something to save, so a run that stops on a
+ * wrong key leaves nothing behind. Two runs in one second get two names, and
+ * names always sort in the order the runs finished.
+ */
+export function runDir(out: string, name: string): string {
+  for (let when = Date.now(); ; when += 1000) {
+    const stamp = new Date(when).toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+    const path = join(out, stamp + "-" + name);
+    if (!existsSync(path)) return path;
+  }
 }
 
 export function fileSha256(path: string): string {

@@ -1,0 +1,23 @@
+name: The audit was wrong
+description: It flagged something that is fine, or missed something that isn't
+body:
+  - type: textarea
+    id: said
+    attributes:
+      label: What did it say?
+      description: Paste the finding, or say what it should have found.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: The lines it got wrong
+      description: The code or data it points to. Replace anything private.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why is that wrong?

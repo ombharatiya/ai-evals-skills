@@ -9,6 +9,19 @@ https://www.aievals.co/techniques/statistical-methods
 
 Primary source: Evan Miller, "Adding Error Bars to Evals" (https://arxiv.org/abs/2411.00640).
 
+The tool in this skill does the arithmetic on this page. Use it rather than writing the
+formulas again:
+
+| Question | Command (`python3 <this skill's folder>/scripts/evals.py ...`) |
+|---|---|
+| How sure is this rate? | `rate 34/40`, or `rate results.jsonl` |
+| Which kind of input does worst? | `rate results.jsonl --by labels.feature` |
+| Does the agent succeed every time? | `rate results.jsonl --tries labels.task` |
+| Is version B better? | `compare baseline.jsonl candidate.jsonl` |
+| How many rows do I need? | `size --change 5`, or `size --have 200` |
+| Do two people agree? | `kappa anita.jsonl ben.jsonl` |
+| Can I trust the judge? | `check-judge labels.jsonl verdicts.jsonl` |
+
 ## Report every rate with N and an interval
 
 A bare "72.5%" hides how much it could move. Put the N, the 95% interval, and the judge and
@@ -25,7 +38,20 @@ centre = (p + z^2 / (2n)) / (1 + z^2 / n)
 half   = z * sqrt( p(1 - p)/n + z^2 / (4n^2) ) / (1 + z^2 / n)
 ```
 
-In Python: `statsmodels.stats.proportion.proportion_confint(k, n, method="wilson")`.
+To print one in a runner that already exists, copy this (`statsmodels` has it too, as
+`proportion_confint(k, n, method="wilson")`):
+
+```python
+from math import sqrt
+
+
+def wilson(passes: int, n: int, z: float = 1.96) -> tuple:
+    """The 95% interval around a pass rate. n must be at least 1."""
+    p, zz = passes / n, z * z / n
+    centre, half = p + zz / 2, z * sqrt((p * (1 - p) + zz / 4) / n)
+    return max(0.0, (centre - half) / (1 + zz)), min(1.0, (centre + half) / (1 + zz))
+```
+
 Worked example: 7 out of 10 gives about [0.40, 0.89]. Use Clopper-Pearson (exact, wider)
 when an audit or a contract needs guaranteed coverage.
 
@@ -45,8 +71,8 @@ Use a percentile bootstrap: 1,000 resamples for a headline number, 200 for triag
 ## Comparing two versions: pair them
 
 Two versions run on the same inputs are paired data. For binary outcomes use McNemar's
-test, or a paired bootstrap that resamples inputs; for continuous scores, a paired
-bootstrap. Report an interval on the difference, not just a p-value, and never subtract two
+test, Newcombe's interval for paired proportions (what `compare` and the starters use), or a
+paired bootstrap that resamples inputs; for continuous scores, a paired bootstrap. Report an interval on the difference, not just a p-value, and never subtract two
 independent intervals to compare paired runs. Where outputs vary run to run, also average
 several samples per input.
 

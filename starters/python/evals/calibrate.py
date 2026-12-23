@@ -1,6 +1,6 @@
 """Calibrate a judge against human labels.
 
-    python -m evals.calibrate --data data/labeled.example.jsonl --rubric rubrics/refund_policy.md
+    python -m evals.calibrate --data labeled.jsonl --rubric rubric.md
 
 Splits the labeled set into train / dev / test by a stable hash of each id,
 builds few-shots from train, runs the judge on dev, and reports PASS recall,
@@ -9,9 +9,9 @@ disagreements, edit the rubric, run again. When dev clears the bar, run once
 with `--split test` and keep that number. Reading test again after more
 edits turns it into a second dev set.
 
-The bar: every split row gets a verdict, each class has at least
---min-per-class rows, PASS and FAIL recall reach --min-recall, and kappa
-reaches --min-kappa. Every run writes runs/<timestamp>-calibrate-<split>/
+The bar: every split row gets a verdict, no label is a draft (a row with
+`"provisional": true`), each class has at least --min-per-class rows, PASS and
+FAIL recall reach --min-recall, and kappa reaches --min-kappa. Every run writes runs/<timestamp>-calibrate-<split>/
 with summary.json, predictions.jsonl, a copy of the rubric, and (on dev)
 disagreements.jsonl.
 """
@@ -23,23 +23,14 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-import anthropic
-
-from .data import class_counts, dumps, file_sha256, load_jsonl, read_text, split_rows, write_jsonl
-from .judge import ClaudeJudge, Judge, JudgeConfig, pick_few_shots, price_known
+from .cli import add_judge_options, check_budget, judge_config, run, setup_problem
+from .data import RUNS, class_counts, dumps, file_sha256, load_jsonl, read_text, run_dir, split_rows, write_jsonl, write_text
+from .judge import ClaudeJudge, Judge, JudgeConfig, pick_few_shots
 from .metrics import judge_report
+from .openai_compatible import ChatJudge
 from .runner import BUDGET_STOP, Budget, judge_rows
 
 TRAIN_FRACTION, DEV_FRACTION = 0.15, 0.40
-
-# A wrong key or model raises an API error. A missing key raises a TypeError in the
-# SDK, matched by its message so real TypeErrors still surface.
-SETUP_ERRORS = (anthropic.AuthenticationError, anthropic.PermissionDeniedError,
-                anthropic.NotFoundError, anthropic.BadRequestError, TypeError)
-
-
-def is_setup_error(exc: Exception) -> bool:
-    return not isinstance(exc, TypeError) or "authentication" in str(exc).lower()
 
 
 def few_shot_warnings(few_shots: list[dict]) -> list[str]:
@@ -103,6 +94,7 @@ def calibrate(
         "dataset_rows": len(rows),
         "split_rows": len(split_rows_),
         "split_class_counts": class_counts(split_rows_),
+        "provisional_labels": sum(1 for r in split_rows_ if r.get("provisional")),
         "report": asdict(report),
         "errors": len(errors),
         "budget_stopped_calls": budget_stopped,
@@ -113,8 +105,8 @@ def calibrate(
     }
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "summary.json").write_text(dumps(summary, indent=2) + "\n")
-    (out_dir / "rubric.md").write_text(config.rubric)
+    write_text(out_dir / "summary.json", dumps(summary, indent=2) + "\n")
+    write_text(out_dir / "rubric.md", config.rubric)
     write_jsonl(out_dir / "predictions.jsonl", predictions)
     if split_name == "dev":
         # Test disagreements are left out on purpose: reading them invites
@@ -132,6 +124,8 @@ def bar_failures(summary: dict, min_recall: float, min_kappa: float, min_per_cla
         reasons.append(f"{summary['errors']} rows got no verdict (see predictions.jsonl)")
     if summary.get("fallback_verdicts"):
         reasons.append(f"{summary['fallback_verdicts']} verdicts came from a fallback model, not this judge")
+    if summary.get("provisional_labels"):
+        reasons.append(f"{summary['provisional_labels']} labels in this split are drafts (provisional): a person has to confirm them")
     for label, n in summary["split_class_counts"].items():
         if n < min_per_class:
             reasons.append(f"only {n} {label} rows in this split; the bar needs {min_per_class} per class")
@@ -155,7 +149,8 @@ def _ci(pair: tuple[float, float] | list[float]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(prog=f"python -m {__spec__.name}", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--data", required=True, help="labeled JSONL (id, query, response, label)")
     p.add_argument("--rubric", required=True, help="rubric file: role, definitions, PASS/FAIL criteria")
     p.add_argument("--split", choices=["dev", "test"], default="dev")
@@ -166,9 +161,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--min-recall", type=float, default=0.90, help="bar for PASS and FAIL recall")
     p.add_argument("--min-kappa", type=float, default=0.60)
     p.add_argument("--min-per-class", type=int, default=30, help="PASS and FAIL rows the split needs")
-    p.add_argument("--model", default=None, help="judge model (default: $JUDGE_MODEL or claude-opus-5-5)")
-    p.add_argument("--effort", default=None, help="judge effort (default: $JUDGE_EFFORT or medium)")
-    p.add_argument("--out", default="runs")
+    p.add_argument("--out", default=RUNS, help="where the run folder goes (default: %(default)s)")
+    add_judge_options(p)
     args = p.parse_args(argv)
     for name, value, low in (("repeats", args.repeats, 1), ("workers", args.workers, 1),
                              ("few-shots", args.few_shots, 0), ("min-per-class", args.min_per_class, 0)):
@@ -178,20 +172,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         budget = Budget.from_env()
         rows = load_jsonl(args.data, require_label=True)
-        rubric = read_text(args.rubric)
+        config = judge_config(args, read_text(args.rubric))
+        check_budget(budget, config)
     except (ValueError, OSError) as exc:
         print(exc, file=sys.stderr)
         return 2
     train, dev, test = split_rows(rows, seed=args.seed, train=TRAIN_FRACTION, dev=DEV_FRACTION)
-    config = JudgeConfig(rubric=rubric)
-    if args.model:
-        config.model = args.model
-    if args.effort:
-        config.effort = args.effort
     config.few_shots = pick_few_shots(train, n=args.few_shots)
-    if budget.limit_usd is not None and not price_known(config.model):
-        print(f"EVAL_BUDGET_USD is set but there's no price for {config.model} in evals/judge.py PRICES.", file=sys.stderr)
-        return 2
     split_rows_ = dev if args.split == "dev" else test
 
     if args.split == "test":
@@ -204,18 +191,18 @@ def main(argv: list[str] | None = None) -> int:
         "fractions": {"train": TRAIN_FRACTION, "dev": DEV_FRACTION, "test": round(1 - TRAIN_FRACTION - DEV_FRACTION, 2)},
         "few_shots": args.few_shots,
     }
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    out_dir = Path(args.out) / f"{stamp}-calibrate-{args.split}"
+    out_dir = run_dir(args.out, f"calibrate-{args.split}")
     try:
+        judge = ChatJudge(config) if config.base_url else ClaudeJudge(config)
         summary = calibrate(
-            rows, ClaudeJudge(config), config, args.split, split_rows_, out_dir,
+            rows, judge, config, args.split, split_rows_, out_dir,
             repeats=args.repeats, workers=args.workers, budget=budget, dataset=dataset,
         )
-    except SETUP_ERRORS as exc:
-        if not is_setup_error(exc):
+    except Exception as exc:
+        problem = setup_problem(exc)
+        if problem is None:
             raise
-        print(f"Can't run the judge: {exc}", file=sys.stderr)
-        print("Set ANTHROPIC_API_KEY (or run `ant auth login`) and check --model.", file=sys.stderr)
+        print(problem, file=sys.stderr)
         return 2
 
     reasons = bar_failures(summary, args.min_recall, args.min_kappa, args.min_per_class)
@@ -229,12 +216,12 @@ def main(argv: list[str] | None = None) -> int:
         "min_per_class": args.min_per_class,
     }
     summary["warnings"] = warnings
-    (out_dir / "summary.json").write_text(dumps(summary, indent=2) + "\n")
+    write_text(out_dir / "summary.json", dumps(summary, indent=2) + "\n")
 
     r = summary["report"]
     c = r["confusion"]
     counts = summary["split_class_counts"]
-    print(f"split={args.split}  n={r['n']}  train/dev/test={len(train)}/{len(dev)}/{len(test)}  judge={config.model}@{config.effort}")
+    print(f"split={args.split}  n={r['n']}  train/dev/test={len(train)}/{len(dev)}/{len(test)}  judge={config.name}")
     print(f"  PASS recall (TPR) {_fmt(r['pass_recall'])}  95% CI {_ci(r['pass_recall_ci'])}  n={c['tp'] + c['fn']} of {counts['PASS']} PASS rows")
     print(f"  FAIL recall (TNR) {_fmt(r['fail_recall'])}  95% CI {_ci(r['fail_recall_ci'])}  n={c['tn'] + c['fp']} of {counts['FAIL']} FAIL rows")
     print(f"  kappa {_fmt(r['kappa'])}   agreement {_fmt(r['agreement'])} (not the headline)")
@@ -266,4 +253,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    run(main)

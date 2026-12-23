@@ -1,7 +1,7 @@
 /**
  * Calibrate a judge against human labels.
  *
- *   npm run calibrate -- --data data/labeled.example.jsonl --rubric rubrics/refund_policy.md
+ *   npm run calibrate -- --data labeled.jsonl --rubric rubric.md
  *
  * Splits the labeled set into train / dev / test by a stable hash of each id,
  * builds few-shots from train, runs the judge on dev, and reports PASS recall,
@@ -9,17 +9,17 @@
  * edit the rubric, run again. When dev clears the bar, run once with
  * `--split test` and keep that number.
  *
- * The bar: every split row gets a verdict, each class has at least
- * --min-per-class rows, PASS and FAIL recall reach --min-recall, and kappa
- * reaches --min-kappa.
+ * The bar: every split row gets a verdict, no label is a draft (a row with
+ * `"provisional": true`), each class has at least --min-per-class rows, PASS
+ * and FAIL recall reach --min-recall, and kappa reaches --min-kappa.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseArgs } from "node:util";
-import { isMain, numberFlag } from "./cli.js";
-import { classCounts, dumps, fileSha256, loadJsonl, readText, splitRows, writeJsonl, type Label, type Row } from "./data.js";
-import { EFFORTS, claudeJudge, describe, makeConfig, pickFewShots, priceKnown, setupProblem, type Effort, type Judge, type JudgeConfig } from "./judge.js";
+import { JUDGE_OPTIONS, JUDGE_USAGE, UsageError, checkBudget, flags, isMain, judgeConfig, numberFlag, run } from "./cli.js";
+import { classCounts, dumps, fileSha256, loadJsonl, readText, runDir, splitRows, writeJsonl, type Label, type Row } from "./data.js";
+import { claudeJudge, describe, judgeName, pickFewShots, type Judge, type JudgeConfig } from "./judge.js";
 import { judgeReport } from "./metrics.js";
+import { chatJudge } from "./openai-compatible.js";
 import { BUDGET_STOP, Budget, judgeRows } from "./runner.js";
 
 export const TRAIN_FRACTION = 0.15;
@@ -78,6 +78,7 @@ export async function calibrate(opts: {
     dataset_rows: rows.length,
     split_rows: part.length,
     split_class_counts: classCounts(part),
+    provisional_labels: part.filter((r) => r.provisional).length,
     report,
     errors: first.filter((o) => o.error).length,
     // Calls the budget kept from running, in any repeat: the bar can't be read then.
@@ -103,6 +104,7 @@ export function barFailures(summary: Awaited<ReturnType<typeof calibrate>>, minR
   if (summary.budget_stopped_calls) reasons.push("the budget ran out: " + summary.budget_stopped_calls + " judge calls didn't run");
   if (summary.errors) reasons.push(summary.errors + " rows got no verdict (see predictions.jsonl)");
   if (summary.fallback_verdicts) reasons.push(summary.fallback_verdicts + " verdicts came from a fallback model, not this judge");
+  if (summary.provisional_labels) reasons.push(summary.provisional_labels + " labels in this split are drafts (provisional): a person has to confirm them");
   for (const [label, n] of Object.entries(summary.split_class_counts)) {
     if (n < minPerClass) reasons.push("only " + n + " " + label + " rows in this split; the bar needs " + minPerClass + " per class");
   }
@@ -122,9 +124,27 @@ export function fewShotWarnings(fewShots: Row[]): string[] {
 const f = (x: number) => (Number.isFinite(x) ? x.toFixed(3) : "n/a");
 const ci = (pair: [number, number]) => (Number.isFinite(pair[0]) ? "[" + pair[0].toFixed(2) + ", " + pair[1].toFixed(2) + "]" : "[n/a]");
 
+const USAGE = `
+Calibrate a judge against human labels.
+
+  npm run calibrate -- --data labeled.jsonl --rubric rubric.md
+
+  --data FILE          labeled JSONL (id, query, response, label)
+  --rubric FILE        rubric: role, definitions, PASS/FAIL criteria
+  --split dev|test     iterate on dev, read test once at the end (default: dev)
+  --repeats N          run the split N times and count label flips (default: 1)
+  --few-shots N        few-shot examples from train, 0 to disable (default: 4)
+  --seed N             split seed (default: 42)
+  --min-recall X       bar for PASS and FAIL recall (default: 0.90)
+  --min-kappa X        bar for kappa (default: 0.60)
+  --min-per-class N    PASS and FAIL rows the split needs (default: 30)
+  --workers N          judge calls at once (default: 4)
+  --out DIR            where the run folder goes (default: runs)
+${JUDGE_USAGE}`;
+
 async function main(): Promise<number> {
-  const { values } = parseArgs({
-    options: {
+  const values = flags(
+    {
       data: { type: "string" },
       rubric: { type: "string" },
       split: { type: "string", default: "dev" },
@@ -135,19 +155,15 @@ async function main(): Promise<number> {
       "min-recall": { type: "string", default: "0.90" },
       "min-kappa": { type: "string", default: "0.60" },
       "min-per-class": { type: "string", default: "30" },
-      model: { type: "string" },
-      effort: { type: "string" },
       out: { type: "string", default: "runs" },
+      ...JUDGE_OPTIONS,
     },
-  });
-  if (!values.data || !values.rubric) {
-    console.error("usage: npm run calibrate -- --data <labeled.jsonl> --rubric <rubric.md> [--split dev|test]");
-    return 2;
-  }
+    USAGE,
+  );
+  if (!values.data || !values.rubric) throw new UsageError("calibrate needs --data and --rubric. Run it with --help to see how.");
   let opts;
   try {
     if (values.split !== "dev" && values.split !== "test") throw new Error("--split must be dev or test, got " + values.split);
-    if (values.effort && !EFFORTS.includes(values.effort as Effort)) throw new Error("--effort must be one of " + EFFORTS.join(", "));
     opts = {
       split: values.split as "dev" | "test",
       seed: numberFlag("seed", values.seed, { integer: true }),
@@ -159,30 +175,21 @@ async function main(): Promise<number> {
       minPerClass: numberFlag("min-per-class", values["min-per-class"], { integer: true, min: 0 }),
       budget: Budget.fromEnv(),
       rows: loadJsonl(values.data, true),
-      rubric: readText(values.rubric),
+      config: judgeConfig(values, readText(values.rubric)),
     };
+    checkBudget(opts.budget, opts.config);
   } catch (err) {
-    console.error((err as Error).message);
-    return 2;
+    throw new UsageError((err as Error).message);
   }
-  const rows = opts.rows;
+  const { rows, config } = opts;
   const [train, dev, test] = splitRows(rows, opts.seed, TRAIN_FRACTION, DEV_FRACTION);
-  const config = makeConfig(opts.rubric, {
-    ...(values.model ? { model: values.model } : {}),
-    ...(values.effort ? { effort: values.effort as Effort } : {}),
-  });
   config.fewShots = pickFewShots(train, opts.fewShots);
-  if (opts.budget.limitUsd !== null && !priceKnown(config.model)) {
-    console.error("EVAL_BUDGET_USD is set but there's no price for " + config.model + " in src/judge.ts PRICES.");
-    return 2;
-  }
   if (opts.split === "test") console.log("Reading the test split. Do this once, after dev clears the bar; keep this number.");
 
-  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
-  const outDir = join(values.out!, stamp + "-calibrate-" + opts.split);
+  const outDir = runDir(values.out, "calibrate-" + opts.split);
   const summary = await calibrate({
     rows,
-    judge: claudeJudge(config),
+    judge: config.baseUrl ? chatJudge(config) : claudeJudge(config),
     config,
     splitName: opts.split,
     splitRows: opts.split === "dev" ? dev : test,
@@ -212,7 +219,7 @@ async function main(): Promise<number> {
   const r = summary.report;
   const c = r.confusion;
   const counts = summary.split_class_counts;
-  console.log("split=" + opts.split + "  n=" + r.n + "  train/dev/test=" + [train, dev, test].map((x) => x.length).join("/") + "  judge=" + config.model + "@" + config.effort);
+  console.log("split=" + opts.split + "  n=" + r.n + "  train/dev/test=" + [train, dev, test].map((x) => x.length).join("/") + "  judge=" + judgeName(config));
   console.log("  PASS recall (TPR) " + f(r.pass_recall) + "  95% CI " + ci(r.pass_recall_ci) + "  n=" + (c.tp + c.fn) + " of " + counts.PASS + " PASS rows");
   console.log("  FAIL recall (TNR) " + f(r.fail_recall) + "  95% CI " + ci(r.fail_recall_ci) + "  n=" + (c.tn + c.fp) + " of " + counts.FAIL + " FAIL rows");
   console.log("  kappa " + f(r.kappa) + "   agreement " + f(r.agreement) + " (not the headline)");
@@ -238,15 +245,4 @@ async function main(): Promise<number> {
   return reasons.length === 0 ? 0 : 1;
 }
 
-if (isMain(import.meta.url)) {
-  main().then(
-    (code) => process.exit(code),
-    (err: unknown) => {
-      const problem = setupProblem(err);
-      if (!problem) throw err;
-      console.error("Can't run the judge: " + problem);
-      console.error("Set ANTHROPIC_API_KEY (or run `ant auth login`) and check --model.");
-      process.exit(2);
-    },
-  );
-}
+if (isMain(import.meta.url)) run(main);

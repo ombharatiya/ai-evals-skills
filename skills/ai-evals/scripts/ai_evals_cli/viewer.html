@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-__NONCE__'; script-src 'nonce-__NONCE__'; connect-src __CONNECT__; img-src data:; base-uri 'none'; form-action 'none'">
+<title>Traces</title>
+<style nonce="__NONCE__">
+:root {
+  color-scheme: light dark;
+  --bg: hsl(0 0% 100%); --panel: hsl(228 33% 97%); --mute: hsl(228 24% 93%);
+  --ink: hsl(229 63% 12%); --soft: hsl(227 21% 33%); --faint: hsl(228 16% 45%);
+  --rule: hsl(225 24% 91%); --rule-strong: hsl(226 18% 76%);
+  --accent: hsl(229 74% 52%); --accent-soft: hsl(229 74% 52% / .1); --accent-ink: hsl(0 0% 100%);
+  --pass: hsl(154 77% 24%); --pass-soft: hsl(154 77% 24% / .1);
+  --fail: hsl(5 60% 44%); --fail-soft: hsl(5 60% 44% / .1);
+  --unsure: hsl(36 80% 34%); --unsure-soft: hsl(36 80% 38% / .12);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: hsl(229 56% 10%); --panel: hsl(228 48% 14%); --mute: hsl(229 45% 19%);
+    --ink: hsl(230 56% 96%); --soft: hsl(228 30% 81%); --faint: hsl(227 23% 68%);
+    --rule: hsl(229 43% 21%); --rule-strong: hsl(229 30% 34%);
+    --accent: hsl(231 100% 78%); --accent-soft: hsl(231 100% 78% / .14); --accent-ink: hsl(231 62% 10%);
+    --pass: hsl(152 60% 62%); --pass-soft: hsl(152 60% 62% / .12);
+    --fail: hsl(5 75% 70%); --fail-soft: hsl(5 65% 64% / .14);
+    --unsure: hsl(38 80% 62%); --unsure-soft: hsl(38 80% 62% / .14);
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); background: var(--bg); color: var(--ink);
+  font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-bottom: 1px solid var(--rule); }
+.title { display: flex; align-items: baseline; gap: 10px; min-width: 0; margin-right: auto; }
+.title h1 { margin: 0; font-size: 15px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#progress { color: var(--faint); font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#saved { font-size: 13px; color: var(--faint); }
+#saved.bad { color: var(--fail); font-weight: 600; }
+.field { height: 34px; border: 1px solid var(--rule-strong); border-radius: 8px; background: var(--bg); padding: 0 10px; }
+.finder { position: sticky; top: 0; z-index: 1; display: grid; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--rule); background: var(--panel); }
+.finder .field { width: 100%; font-size: 14px; }
+.btn { height: 34px; border: 1px solid var(--rule-strong); border-radius: 8px; background: var(--bg); padding: 0 12px; cursor: pointer; font-size: 14px; white-space: nowrap; }
+.btn:hover { background: var(--panel); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.btn.primary:hover { filter: brightness(1.08); }
+#menu { display: none; }
+
+main { display: grid; grid-template-columns: 290px minmax(0, 1fr) 340px; min-height: 0; }
+nav, article, aside { overflow: auto; min-height: 0; }
+nav { border-right: 1px solid var(--rule); background: var(--panel); }
+.item { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 2px 10px; width: 100%; padding: 10px 14px; border: 0; border-bottom: 1px solid var(--rule);
+  background: none; text-align: left; cursor: pointer; content-visibility: auto; contain-intrinsic-size: auto 62px; }
+.item:hover { background: var(--mute); }
+.item[aria-current="true"] { background: var(--bg); box-shadow: inset 3px 0 0 var(--accent); }
+.item .q { font-size: 13.5px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.item .id { grid-column: 2; color: var(--faint); font: 11.5px/1.4 var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dot { width: 18px; height: 18px; margin-top: 1px; border-radius: 50%; border: 1.5px solid var(--rule-strong); display: grid; place-items: center; font: 700 11px/1 var(--mono); }
+.dot.PASS { background: var(--pass); border-color: var(--pass); color: var(--bg); }
+.dot.FAIL { background: var(--fail); border-color: var(--fail); color: var(--bg); }
+.dot.UNSURE { background: var(--unsure); border-color: var(--unsure); color: var(--bg); }
+
+article { padding: 22px 28px 60px; }
+.inner { max-width: 760px; margin: 0 auto; }
+.where { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; color: var(--faint); font: 12.5px/1.4 var(--mono); }
+.where span { overflow-wrap: anywhere; }
+.where .btn { margin-left: auto; height: 28px; font: 13px/1 system-ui, sans-serif; color: var(--soft); }
+.turn { margin: 0 0 14px; padding: 13px 16px; border: 1px solid var(--rule); border-radius: 10px; background: var(--panel); }
+.turn h2, details summary, .label { margin: 0 0 5px; font-size: 12px; font-weight: 650; color: var(--faint); letter-spacing: .01em; }
+.turn.answer { background: var(--bg); border: 1.5px solid var(--accent); }
+.turn.answer h2 { color: var(--accent); }
+.text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.code { margin: 6px 0 0; padding: 9px 11px; border-radius: 7px; background: var(--mute); font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.turn.tool .text { font: 12.5px/1.5 var(--mono); }
+.clip { max-height: 260px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 75%, transparent); mask-image: linear-gradient(#000 75%, transparent); }
+.more { margin-top: 6px; padding: 0; border: 0; background: none; color: var(--accent); cursor: pointer; font-size: 13.5px; }
+details { margin: 0 0 14px; border: 1px solid var(--rule); border-radius: 10px; padding: 11px 16px; }
+details summary { margin: 0; cursor: pointer; }
+details[open] summary { margin-bottom: 8px; }
+dl { margin: 0; display: grid; gap: 10px; }
+dt { font: 12px/1.4 var(--mono); color: var(--faint); }
+dd { margin: 0; }
+.empty { padding: 60px 0; text-align: center; color: var(--faint); }
+
+aside { border-left: 1px solid var(--rule); padding: 20px 18px; display: flex; flex-direction: column; gap: 16px; }
+.scope { padding: 10px 12px; border-radius: 8px; background: var(--accent-soft); font-size: 14px; }
+.scope b { display: block; }
+.scope span { display: block; margin-top: 2px; color: var(--soft); font-size: 13px; }
+.verdicts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.verdict { display: flex; align-items: center; justify-content: center; gap: 9px; height: 46px; border: 1.5px solid var(--rule-strong); border-radius: 10px; background: var(--bg); font-weight: 650; cursor: pointer; }
+.verdict:last-child { grid-column: 1 / -1; height: 34px; font-weight: 500; font-size: 14px; }
+kbd { min-width: 19px; padding: 1px 5px; border: 1px solid currentColor; border-radius: 5px; font: 600 11px/1.35 var(--mono); text-align: center; opacity: .6; }
+.verdict.PASS { color: var(--pass); } .verdict.PASS:hover { background: var(--pass-soft); border-color: var(--pass); }
+.verdict.FAIL { color: var(--fail); } .verdict.FAIL:hover { background: var(--fail-soft); border-color: var(--fail); }
+.verdict.UNSURE { color: var(--unsure); } .verdict.UNSURE:hover { background: var(--unsure-soft); border-color: var(--unsure); }
+.verdict.PASS[aria-pressed="true"] { background: var(--pass); border-color: var(--pass); color: var(--bg); }
+.verdict.FAIL[aria-pressed="true"] { background: var(--fail); border-color: var(--fail); color: var(--bg); }
+.verdict.UNSURE[aria-pressed="true"] { background: var(--unsure); border-color: var(--unsure); color: var(--bg); }
+.label { display: block; font-size: 13px; color: var(--soft); }
+.hint { margin: 5px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--faint); }
+textarea { display: block; width: 100%; min-height: 92px; padding: 9px 11px; border: 1px solid var(--rule-strong); border-radius: 9px; background: var(--bg); resize: vertical; line-height: 1.5; }
+#mode { width: 100%; }
+.move { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: auto; }
+.move .btn { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.opinion { border: 1px dashed var(--rule-strong); border-radius: 10px; padding: 11px 13px; font-size: 14px; }
+.opinion .btn { margin-top: 8px; height: 30px; font-size: 13px; }
+.opinion dl { margin-top: 8px; font-size: 13.5px; }
+
+dialog { width: min(460px, calc(100vw - 32px)); border: 1px solid var(--rule-strong); border-radius: 14px; padding: 22px 24px; background: var(--bg); color: var(--ink); }
+dialog::backdrop { background: hsl(229 56% 10% / .45); }
+dialog h2 { margin: 0 0 10px; font-size: 17px; }
+dialog table { width: 100%; border-collapse: collapse; font-size: 14px; }
+dialog td { padding: 5px 0; vertical-align: top; }
+dialog td:first-child { width: 112px; white-space: nowrap; }
+dialog p { font-size: 14px; color: var(--soft); }
+
+@media (max-width: 1000px) {
+  header { padding: 8px 12px; gap: 8px 10px; }
+  #menu { display: block; }
+  #saved:not(.bad) { display: none; }
+  #saved.bad { order: 1; flex: 1 0 100%; }
+  main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+  nav { position: fixed; inset: 51px auto 0 0; z-index: 5; width: min(340px, 88vw); display: none; border-top: 1px solid var(--rule); box-shadow: 0 0 40px hsl(229 56% 10% / .35); }
+  nav.open { display: block; }
+  article { padding: 14px 14px 26px; }
+  aside { border-left: 0; border-top: 1px solid var(--rule); padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); gap: 8px; max-height: 60dvh; }
+  .verdicts { grid-template-columns: 1fr 1fr 1fr; }
+  .verdict, .verdict:last-child { grid-column: auto; height: 44px; font-size: 15px; font-weight: 650; }
+  aside kbd, .hint, .scope span, #opinion > span { display: none; }
+  .scope { padding: 6px 10px; }
+  .scope b { display: inline; }
+  textarea { min-height: 42px; height: 42px; padding: 8px 11px; }
+  .opinion { border: 0; padding: 0; }
+  .opinion br { display: none; }
+  .opinion .btn { margin: 0; width: 100%; }
+  .opinion .btn::after { content: " " attr(data-what); }
+}
+@media (max-width: 560px) {
+  .title h1, #help { display: none; }
+  header .btn { padding: 0 10px; font-size: 13px; }
+}
+</style>
+</head>
+<body>
+<header>
+  <button class="btn" id="menu" type="button" aria-controls="list" aria-expanded="false">List</button>
+  <div class="title"><h1 id="source"></h1><span id="progress"></span></div>
+  <span id="saved" role="status"></span>
+  <button class="btn" id="unsure" type="button" hidden>Download unsure</button>
+  <button class="btn primary" id="download" type="button" hidden>Download labels</button>
+  <button class="btn" id="help" type="button" aria-label="Keyboard shortcuts">?</button>
+</header>
+<main>
+  <nav id="list" aria-label="Traces">
+    <div class="finder">
+      <select class="field" id="filter" aria-label="Which traces to show"></select>
+      <input class="field" id="search" type="search" placeholder="Search, or field:value" aria-label="Search the traces">
+    </div>
+  </nav>
+  <article id="trace" tabindex="-1" aria-live="off"></article>
+  <aside id="panel" aria-label="Your verdict">
+    <div class="scope" id="scope" hidden></div>
+    <div class="verdicts" id="verdicts"></div>
+    <div>
+      <label class="label" for="note">What went wrong first?</label>
+      <textarea id="note" spellcheck="true"></textarea>
+      <p class="hint keys">One line, in plain words. Enter moves on, Shift+Enter adds a line.</p>
+    </div>
+    <div id="modebox">
+      <label class="label" for="mode">Failure mode</label>
+      <input class="field" id="mode" list="modes" autocomplete="off">
+      <datalist id="modes"></datalist>
+      <p class="hint">Leave this empty on your first pass. Name the groups after you've read about 30.</p>
+    </div>
+    <div class="opinion" id="opinion" hidden></div>
+    <div class="move">
+      <button class="btn" id="prev" type="button">Previous <kbd>K</kbd></button>
+      <button class="btn" id="next" type="button">Next <kbd>J</kbd></button>
+    </div>
+  </aside>
+</main>
+<dialog id="keys" aria-labelledby="keys-title">
+  <h2 id="keys-title">Read, decide, move on</h2>
+  <table>
+    <tr><td><kbd>P</kbd></td><td>Pass, and go to the next one</td></tr>
+    <tr><td><kbd>F</kbd></td><td>Fail, and write what went wrong</td></tr>
+    <tr><td><kbd>U</kbd></td><td>Unsure, and write why</td></tr>
+    <tr><td><kbd>Enter</kbd></td><td>In the note: save and go to the next one</td></tr>
+    <tr><td><kbd>J</kbd> <kbd>K</kbd></td><td>Next and previous (arrow keys work too)</td></tr>
+    <tr><td><kbd>N</kbd></td><td>Edit the note</td></tr>
+    <tr><td><kbd>V</kbd></td><td>Show or hide the judge's verdict or a draft label</td></tr>
+    <tr><td><kbd>C</kbd></td><td>Copy the whole trace</td></tr>
+    <tr><td><kbd>/</kbd></td><td>Search</td></tr>
+  </table>
+  <p>Press the same key again to clear a verdict. Spend 15 to 45 seconds on each trace and note only the first thing that went wrong: later mistakes often follow from it.</p>
+  <button class="btn primary" id="close" type="button">Got it</button>
+</dialog>
+<script type="application/json" id="data">__DATA__</script>
+<script nonce="__NONCE__">
+(() => {
+  "use strict";
+  const D = JSON.parse(document.getElementById("data").textContent);
+  const $ = (id) => document.getElementById(id);
+  const make = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;  // never HTML: traces are other people's text
+    return node;
+  };
+  const WORDS = { PASS: "Pass", FAIL: "Fail", UNSURE: "Unsure" };
+  const MARKS = { PASS: "P", FAIL: "F", UNSURE: "?" };
+  const traces = D.traces;
+  const notes = new Map();
+  let current = 0;
+  let showOpinion = false;
+
+  // --- storage: the server saves to a file, a standalone page keeps labels in this browser
+
+  const STORE = "ai-evals:" + [D.source, D.mode, D.annotator, traces.length, traces[0] && traces[0].id].join(":");
+  const dirty = new Set();
+  let timer = 0;
+  let kept = true;
+  let cutOff = false;  // the last save failed, so offer the labels as a file
+
+  const load = () => {
+    for (const [id, note] of Object.entries(D.notes)) notes.set(id, note);
+    if (!D.standalone) return;
+    try {
+      for (const [id, note] of Object.entries(JSON.parse(localStorage.getItem(STORE) || "{}"))) notes.set(id, note);
+    } catch { kept = false; }
+  };
+  const status = (text, bad = false) => { $("saved").textContent = text; $("saved").classList.toggle("bad", bad); };
+  const save = async () => {
+    clearTimeout(timer);
+    if (!dirty.size) return;
+    const ids = [...dirty];
+    dirty.clear();
+    if (D.standalone) {
+      try {
+        localStorage.setItem(STORE, JSON.stringify(Object.fromEntries(notes)));
+        status("Saved in this browser");
+      } catch { kept = false; }
+      if (!kept) status("Not kept if you close this page. Download your labels.", true);
+      return;
+    }
+    try {
+      const reply = await fetch("/save" + location.search, {
+        method: "POST", keepalive: true, headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Object.fromEntries(ids.map((id) => [id, notes.get(id)]))),
+      });
+      if (!reply.ok) throw new Error(await reply.text());
+      if (!dirty.size) status("Saved to " + D.labeled);
+      if (cutOff) { cutOff = false; renderStatus(); }
+    } catch (error) {
+      ids.forEach((id) => dirty.add(id));
+      status(error instanceof TypeError ? "The viewer stopped, so new labels aren't saved. Download them." : "Not saved: " + error.message, true);
+      if (!cutOff) { cutOff = true; renderStatus(); }
+      timer = setTimeout(save, 2000);
+    }
+  };
+  const changed = (id) => {
+    dirty.add(id);
+    status("Saving...");
+    clearTimeout(timer);
+    timer = setTimeout(save, 200);
+  };
+  const noteOf = (id) => notes.get(id) || { label: "", critique: "", failure_mode: "" };
+  const update = (change) => {
+    const id = traces[current].id;
+    notes.set(id, { ...noteOf(id), ...change });
+    changed(id);
+    renderStatus();
+  };
+
+  // --- which traces to show
+
+  const FILTERS = [
+    ["all", "All", () => true],
+    ["todo", "Not labeled yet", (t, n) => !n.label],
+    ["FAIL", "Fail", (t, n) => n.label === "FAIL"],
+    ["PASS", "Pass", (t, n) => n.label === "PASS"],
+    ["UNSURE", "Unsure", (t, n) => n.label === "UNSURE"],
+  ];
+  if (traces.some((t) => t.judge)) {
+    FILTERS.push(["queue", "Judge said FAIL, not labeled yet", (t, n) => t.judge === "FAIL" && !n.label]);
+    FILTERS.push(["clash", "You and the judge disagree", (t, n) => t.judge && (n.label === "PASS" || n.label === "FAIL") && t.judge !== n.label]);
+  }
+  const fieldsOf = (t) => [...t.evidence, ...t.other, ...t.opinion];
+  const names = new Set(traces.flatMap((t) => fieldsOf(t).map(([name]) => name.toLowerCase())));
+  const haystack = new Map();
+  const textOf = (t) => {
+    if (!haystack.has(t.id)) {
+      const said = t.messages.flatMap((m) => [m.text, ...m.calls.map((c) => c.name + " " + c.args)]);
+      haystack.set(t.id, [t.id, t.query, t.response, ...said, ...fieldsOf(t).map(([, value]) => value)].join("\n").toLowerCase());
+    }
+    return haystack.get(t.id);
+  };
+  let terms = [];
+  const parseSearch = () => {
+    terms = ($("search").value.toLowerCase().match(/[^\s:"]+:"[^"]*"|"[^"]*"|\S+/g) || []).map((word) => {
+      const cut = word.indexOf(":");
+      const name = word.slice(0, cut);
+      const bare = (text) => text.replace(/^"|"$/g, "");
+      return cut > 0 && names.has(name) ? { name, value: bare(word.slice(cut + 1)) } : { value: bare(word) };
+    });
+  };
+  const matches = (t) => {
+    const chosen = $("filter").value;
+    const n = noteOf(t.id);
+    const rule = FILTERS.find(([key]) => key === chosen);
+    if (rule ? !rule[2](t, n) : chosen !== "mode:" + n.failure_mode) return false;
+    return terms.every((term) => term.name
+      ? fieldsOf(t).some(([name, value]) => name.toLowerCase() === term.name && value.toLowerCase().includes(term.value))
+      : textOf(t).includes(term.value) || n.critique.toLowerCase().includes(term.value));
+  };
+
+  // --- drawing
+
+  const headline = (t) => (t.messages.find((m) => m.role === "user" && m.text) || {}).text || t.query || t.response;
+  const items = traces.map((t, index) => {
+    const item = make("button", "item");
+    item.type = "button";
+    item.append(make("span", "dot"), make("span", "q", headline(t).slice(0, 220)), make("span", "id", t.id));
+    item.addEventListener("click", () => { go(index); drawer(false); });
+    return item;
+  });
+  $("list").append(...items);
+
+  const counts = () => {
+    const c = { PASS: 0, FAIL: 0, UNSURE: 0 };
+    for (const t of traces) { const label = noteOf(t.id).label; if (label) c[label] += 1; }
+    return c;
+  };
+  const modes = () => {
+    const c = new Map();
+    for (const t of traces) { const m = noteOf(t.id).failure_mode.trim(); if (m) c.set(m, (c.get(m) || 0) + 1); }
+    return [...c].sort((a, b) => b[1] - a[1]);
+  };
+  const renderStatus = () => {
+    const c = counts();
+    const done = c.PASS + c.FAIL + c.UNSURE;
+    $("progress").textContent = `${done} of ${traces.length} read` + (c.FAIL ? `, ${c.FAIL} fail` : "");
+    document.title = `${done}/${traces.length} ${D.source}`;
+    const byHand = D.standalone || cutOff;
+    $("download").hidden = !byHand;
+    $("download").textContent = `Download labels (${c.PASS + c.FAIL})`;
+    $("download").disabled = !(c.PASS + c.FAIL);
+    $("unsure").hidden = !byHand || !c.UNSURE;
+    $("unsure").textContent = `Download unsure (${c.UNSURE})`;
+    const chosen = $("filter").value || "all";
+    const options = FILTERS.map(([key, name, test]) => [key, name, traces.filter((t) => test(t, noteOf(t.id))).length]);
+    for (const [name, count] of modes()) options.push(["mode:" + name, name, count]);
+    $("filter").replaceChildren(...options.map(([key, name, count]) => {
+      const option = make("option", "", `${name} (${count})`);
+      option.value = key;
+      return option;
+    }));
+    $("filter").value = options.some(([key]) => key === chosen) ? chosen : "all";
+    $("modes").replaceChildren(...modes().map(([name]) => { const o = make("option"); o.value = name; return o; }));
+    const label = noteOf(traces[current].id).label;
+    for (const button of $("verdicts").children) button.setAttribute("aria-pressed", String(button.dataset.label === label));
+    const dot = items[current].firstChild;
+    dot.className = "dot " + label;
+    dot.textContent = MARKS[label] || "";
+    items[current].setAttribute("aria-label", (WORDS[label] || "Not labeled") + ": " + headline(traces[current]).slice(0, 120));
+  };
+  const renderList = () => {
+    traces.forEach((t, index) => {
+      items[index].hidden = index !== current && !matches(t);
+      items[index].setAttribute("aria-current", String(index === current));
+    });
+  };
+
+  const pretty = (text) => {
+    const start = text.trimStart()[0];
+    if (start !== "{" && start !== "[") return null;
+    try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return null; }
+  };
+  const body = (text, clip) => {
+    const json = pretty(text);
+    const node = make("pre", json ? "code" : "text", json || text || "(empty)");
+    if (!clip || (text.length < 1500 && text.split("\n").length < 16)) return [node];
+    node.classList.add("clip");
+    const more = make("button", "more", "Show all");
+    more.type = "button";
+    more.addEventListener("click", () => { more.textContent = node.classList.toggle("clip") ? "Show all" : "Show less"; });
+    return [node, more];
+  };
+  const turn = (title, cls, text, calls = [], clip = false) => {
+    const box = make("section", "turn " + cls);
+    box.append(make("h2", "", title));
+    if (text || !calls.length) box.append(...body(text, clip));
+    for (const call of calls) {
+      const args = call.args.length < 70 ? call.args : pretty(call.args) || call.args;
+      box.append(make("pre", "code", args && args !== "{}" ? `${call.name}(${args})` : `${call.name}()`));
+    }
+    return box;
+  };
+  const folded = (title, open, ...content) => {
+    const box = make("details");
+    box.open = open;
+    box.append(make("summary", "", title), ...content);
+    return box;
+  };
+  const table = (pairs) => {
+    const list = make("dl");
+    for (const [name, value] of pairs) {
+      const dd = make("dd");
+      dd.append(...body(value, true));
+      list.append(make("dt", "", name), dd);
+    }
+    return list;
+  };
+  const TITLES = { user: "User", assistant: "Assistant", tool: "Tool result", system: "System prompt" };
+  const renderTrace = () => {
+    const t = traces[current];
+    const inner = make("div", "inner");
+    const where = make("div", "where");
+    const copy = make("button", "btn", "Copy trace");
+    copy.type = "button";
+    copy.id = "copy";
+    copy.addEventListener("click", copyTrace);
+    where.append(make("span", "", `${current + 1} of ${traces.length}`), make("span", "", t.id), copy);
+    inner.append(where);
+    if (t.messages.length) {
+      const last = t.messages.map((m) => m.role).lastIndexOf("assistant");
+      t.messages.forEach((m, index) => {
+        if (m.role === "system") inner.append(folded("System prompt", false, ...body(m.text, false)));
+        else if (index === last) inner.append(turn("Final answer", "answer", m.text, m.calls));
+        else inner.append(turn(TITLES[m.role] || m.role, m.role, m.text, m.calls, m.role === "tool"));
+      });
+    } else {
+      inner.append(turn("Question", "user", t.query), turn("Answer", "answer", t.response));
+    }
+    if (t.evidence.length) inner.append(folded("Context", true, table(t.evidence)));
+    if (t.other.length) inner.append(folded("Other fields", false, table(t.other)));
+    $("trace").replaceChildren(inner);
+    $("trace").scrollTop = 0;
+  };
+  const renderOpinion = () => {
+    const t = traces[current];
+    const box = $("opinion");
+    box.hidden = !t.opinion.length;
+    if (box.hidden) return;
+    const drafted = t.opinion.every(([key]) => key.startsWith("draft "));
+    const toggle = make("button", "btn", showOpinion ? "Hide" : "Show");
+    toggle.type = "button";
+    toggle.dataset.what = drafted ? "the draft label" : "the judge's verdict";
+    toggle.append(" ", make("kbd", "", "V"));
+    toggle.addEventListener("click", flipOpinion);
+    box.replaceChildren(make("span", "", showOpinion ? (drafted ? "Someone's draft says" : "The judge said")
+      : (drafted ? "A draft label" : "The judge's verdict") + " is hidden, so it can't sway you."));
+    if (showOpinion) box.append(table(t.opinion));
+    box.append(make("br"), toggle);
+  };
+  const flipOpinion = () => { showOpinion = !showOpinion; renderOpinion(); };
+  const render = () => {
+    const n = noteOf(traces[current].id);
+    $("note").value = n.critique;
+    $("mode").value = n.failure_mode;
+    renderTrace();
+    renderOpinion();
+    renderStatus();
+    renderList();
+    items[current].scrollIntoView({ block: "nearest" });
+    history.replaceState(null, "", "#" + encodeURIComponent(traces[current].id));
+  };
+
+  // --- moving and marking
+
+  const go = (index) => { current = index; showOpinion = false; render(); };
+  const move = (step) => {
+    for (let index = current + step; index >= 0 && index < traces.length; index += step) {
+      if (matches(traces[index])) return go(index);
+    }
+    if (step > 0) {
+      const skipped = traces.findIndex((t) => matches(t) && !noteOf(t.id).label);
+      if (skipped >= 0 && skipped !== current) return go(skipped);
+      status(counts().PASS + counts().FAIL + counts().UNSURE === traces.length ? "That was the last one. All read." : "No more in this view.");
+    }
+  };
+  const mark = (label) => {
+    const same = noteOf(traces[current].id).label === label;
+    update({ label: same ? "" : label });
+    if (same) return;
+    if (label === "PASS") move(1);
+    else $("note").focus();
+  };
+  const copyTrace = async () => {
+    const t = traces[current];
+    const n = noteOf(t.id);
+    const said = t.messages.length
+      ? t.messages.map((m) => `## ${TITLES[m.role] || m.role}\n${[m.text, ...m.calls.map((c) => `${c.name}(${c.args})`)].filter(Boolean).join("\n")}`)
+      : [`## Question\n${t.query}`, `## Answer\n${t.response}`];
+    const rest = [...t.evidence, ...t.other].map(([name, value]) => `## ${name}\n${value}`);
+    const verdict = n.label ? [`## Label\n${n.label}${n.critique ? ": " + n.critique : ""}`] : [];
+    const text = [`# ${t.id}`, ...said, ...rest, ...verdict].join("\n\n");
+    let ok = true;
+    try { await navigator.clipboard.writeText(text); } catch {
+      const area = make("textarea");
+      area.value = text;
+      document.body.append(area);
+      area.select();
+      ok = document.execCommand("copy");
+      area.remove();
+    }
+    const button = $("copy");
+    button.textContent = ok ? "Copied" : "Couldn't copy";
+    setTimeout(() => { button.textContent = "Copy trace"; }, 1400);
+  };
+  const download = (name, wanted) => {
+    const rows = traces.filter((t) => wanted.includes(noteOf(t.id).label)).map((t) => {
+      const n = noteOf(t.id);
+      const row = { ...(D.rows[t.id] || { id: t.id, query: t.query, response: t.response }), label: n.label, critique: n.critique.trim() };
+      if (n.failure_mode.trim()) row.failure_mode = n.failure_mode.trim();
+      if (D.annotator) row.annotator = D.annotator;
+      return JSON.stringify(row) + "\n";
+    });
+    const link = make("a");
+    link.href = URL.createObjectURL(new Blob(rows, { type: "application/x-ndjson" }));
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  };
+
+  // --- events
+
+  for (const label of Object.keys(WORDS)) {
+    const button = make("button", "verdict " + label, WORDS[label]);
+    button.type = "button";
+    button.dataset.label = label;
+    button.append(make("kbd", "", label[0]));
+    button.addEventListener("click", () => mark(label));
+    $("verdicts").append(button);
+  }
+  $("note").addEventListener("input", () => update({ critique: $("note").value }));
+  $("note").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); $("note").blur(); move(1); }
+  });
+  $("mode").addEventListener("input", () => update({ failure_mode: $("mode").value }));
+  $("mode").addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) { $("mode").blur(); move(1); } });
+  const refilter = () => {
+    parseSearch();
+    renderList();
+    if (!matches(traces[current])) { const first = traces.findIndex(matches); if (first >= 0) go(first); }
+    if (!traces.some(matches)) status("Nothing matches.");
+  };
+  $("filter").addEventListener("change", refilter);
+  $("search").addEventListener("input", refilter);
+  $("prev").addEventListener("click", () => move(-1));
+  $("next").addEventListener("click", () => move(1));
+  const drawer = (open) => { $("menu").setAttribute("aria-expanded", String($("list").classList.toggle("open", open))); };
+  $("menu").addEventListener("click", () => drawer());
+  $("trace").addEventListener("click", () => drawer(false));
+  $("help").addEventListener("click", () => $("keys").showModal());
+  $("close").addEventListener("click", () => $("keys").close());
+  $("download").addEventListener("click", () => download(D.labeled, ["PASS", "FAIL"]));
+  $("unsure").addEventListener("click", () => download(D.unsure, ["UNSURE"]));
+  const KEYS = {
+    p: () => mark("PASS"), f: () => mark("FAIL"), u: () => mark("UNSURE"),
+    j: () => move(1), arrowright: () => move(1), arrowdown: () => move(1),
+    k: () => move(-1), arrowleft: () => move(-1), arrowup: () => move(-1),
+    n: () => $("note").focus(), v: flipOpinion, c: () => copyTrace(), "/": () => { drawer(true); $("search").focus(); }, "?": () => $("keys").showModal(),
+  };
+  document.addEventListener("keydown", (event) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
+    const typing = event.target.matches("input, textarea, select");
+    if (typing && event.key === "Escape") event.target.blur();
+    if (typing || $("keys").open) return;
+    const action = KEYS[event.key.toLowerCase()];
+    if (action) { event.preventDefault(); action(); }
+  });
+  addEventListener("pagehide", save);
+  addEventListener("beforeunload", (event) => { if (dirty.size && !D.standalone) { save(); event.preventDefault(); } });
+
+  // --- start
+
+  load();
+  $("source").textContent = D.source;
+  if (D.mode) {
+    $("modebox").hidden = true;
+    $("scope").hidden = false;
+    $("scope").append("Judge one thing only: ", make("b", "", D.mode), make("span", "", "Fail means this problem is there. Ignore any others."));
+  }
+  parseSearch();
+  renderStatus();
+  items.forEach((item, index) => {
+    const label = noteOf(traces[index].id).label;
+    item.firstChild.className = "dot " + label;
+    item.firstChild.textContent = MARKS[label] || "";
+    item.setAttribute("aria-label", (WORDS[label] || "Not labeled") + ": " + headline(traces[index]).slice(0, 120));
+  });
+  const wanted = traces.findIndex((t) => "#" + encodeURIComponent(t.id) === location.hash);
+  const todo = traces.findIndex((t) => !noteOf(t.id).label);
+  go(wanted >= 0 ? wanted : Math.max(todo, 0));
+  status(D.note || (D.standalone ? "Labels stay in this browser until you download them" : "Labels save to " + D.labeled));
+})();
+</script>
+</body>
+</html>

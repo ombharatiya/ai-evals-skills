@@ -1,0 +1,52 @@
+# The command-line tools as a package, so they run anywhere without cloning:
+#   uvx --from git+https://github.com/ombharatiya/ai-evals-skills ai-evals demo
+# The code lives in the skill's own folder, because that folder has to work on its own too.
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ai-evals"
+description = "Audit evals, label traces, check an LLM judge against people, compare versions and gate releases. Offline, no dependencies."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["skills/ai-evals/scripts/LICENSE"]
+authors = [{ name = "Om Bharatiya" }]
+keywords = ["evals", "llm", "llm-as-judge", "error-analysis", "rag", "agents"]
+classifiers = [
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = []
+dynamic = ["version"]
+
+[project.urls]
+Homepage = "https://www.aievals.co"
+Repository = "https://github.com/ombharatiya/ai-evals-skills"
+Changelog = "https://github.com/ombharatiya/ai-evals-skills/blob/main/CHANGELOG.md"
+
+[project.scripts]
+ai-evals = "ai_evals_cli.main:main"
+
+[tool.hatch.version]
+path = "skills/ai-evals/scripts/ai_evals_cli/__init__.py"
+
+[tool.hatch.build.targets.sdist]
+only-include = ["skills/ai-evals/scripts", "starters", "tests", "README.md", "CHANGELOG.md"]
+
+# `init` copies the starters into a project, so the package carries them.
+[tool.hatch.build.targets.wheel]
+only-include = ["skills/ai-evals/scripts/ai_evals_cli", "starters/python", "starters/typescript"]
+exclude = ["starters/*/tests", "starters/typescript/package-lock.json"]
+
+[tool.hatch.build.targets.wheel.sources]
+"skills/ai-evals/scripts" = ""
+"starters" = "ai_evals_cli/starters"
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills/ai-evals/scripts/LICENSE" = "ai_evals_cli/LICENSE"

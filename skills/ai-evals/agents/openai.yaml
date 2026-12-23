@@ -2,7 +2,7 @@
 # Fields: https://developers.openai.com/codex/skills
 interface:
   display_name: "AI Evals"
-  short_description: "Build and check evals the aievals.co way: error analysis, calibrated binary judges, intervals, release gates."
+  short_description: "Audit evals, label traces, check judges against people, compare versions, gate releases. Offline tools included."
   brand_color: "#2B4BE0"
   default_prompt: "Use $ai-evals to add evals to this feature, starting from real traces."
 policy:

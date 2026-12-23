@@ -1,7 +1,7 @@
 {
   "name": "ai-evals",
-  "description": "Eval practices for LLM apps, RAG and agents from aievals.co: error analysis first, binary judges calibrated against human labels, intervals on every number, paired release gates.",
-  "version": "1.0.0",
+  "description": "Evals for LLM apps, RAG and agents: audit a repo, read and label traces, check a judge against people, compare versions, gate releases. Offline tools included.",
+  "version": "1.1.0",
   "author": {
     "name": "Om Bharatiya",
     "url": "https://www.aievals.co"

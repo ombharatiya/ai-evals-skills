@@ -4,3 +4,4 @@ __pycache__/
 *.egg-info/
 runs/
 .DS_Store
+evals/results/

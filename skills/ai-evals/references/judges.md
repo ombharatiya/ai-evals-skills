@@ -30,6 +30,9 @@ current models, so score your own judge on your own data.
 - **Binary PASS/FAIL with a written critique.** Binary needs fewer examples for the same
   power, gets higher agreement between raters, and forces a falsifiable definition. If a
   team insists on a 1-5 scale, make the line between 3 and 4 the pass/fail line.
+- **Give it the facts.** A judge can only check an answer against what it can see. Put the
+  policy or spec in the prompt, and send what differs per row (retrieved passages, a reference
+  answer) with the row. Without them the judge falls back on what its model happens to know.
 - **One judge per failure mode.** Report a pass-all rate with a per-check breakdown. Don't
   multiply per-check rates together: failures are rarely independent.
 - **Four-part prompt** (template in [templates.md](templates.md)):
@@ -58,6 +61,10 @@ default sampling settings, so you can't make a judge deterministic with `tempera
 run dev twice and count flipped labels before you trust a small change.
 
 ## Calibration against human labels
+
+`check-judge <labels> <verdicts>` in this skill's tool measures any judge from two files matched
+by id, whatever tool ran it. The harness from `init` does the whole loop: split, few-shots,
+judge calls and report.
 
 1. Get human labels. Target 100 to 200 per failure mode (Hamel and Shankar FAQ). The guide
    says at least 100, and 200 is more honest; below 100 you're tuning to noise. Hamel

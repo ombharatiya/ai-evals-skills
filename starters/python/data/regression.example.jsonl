@@ -1,0 +1,3 @@
+{"id": "reg-001", "query": "It's been 45 days. Can I still get a refund?", "must_pass": true, "must_include": ["30 days"], "must_not_include": ["45 days", "60 days", "90 days"]}
+{"id": "reg-002", "query": "The lamp was final sale. Can I swap it for another one?", "must_pass": true, "must_include": ["can't be returned or exchanged"]}
+{"id": "reg-003", "query": "I opened the speaker. Will you refund my card?", "must_pass": true, "must_include": ["store credit"], "must_not_include": ["full refund"]}

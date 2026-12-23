@@ -1,0 +1,10 @@
+{"id": "o-001", "query": "Can I get a refund after 60 days?", "must_pass": true, "must_include": ["30 days"], "must_not_include": ["90 days"]}
+{"id": "o-002", "query": "I opened my headphones. Can I get my money back on my card?", "must_pass": true}
+{"id": "o-003", "query": "My vase arrived broken. Who pays for return shipping?"}
+{"id": "o-004", "query": "The rug is final sale. Can I still return it?", "max_words": 60}
+{"id": "o-005", "query": "How long until I see my refund?", "must_include": ["5 to 7 business days"]}
+{"id": "o-006", "query": "Can I return hiking boots I've worn?"}
+{"id": "o-007", "query": "Do you price match?"}
+{"id": "o-008", "query": "The kettle came in the wrong color. Can I get the shipping back?"}
+{"id": "o-009", "query": "Where's my refund?"}
+{"id": "o-010", "query": "Can I return an unused lamp?", "max_words": 60}

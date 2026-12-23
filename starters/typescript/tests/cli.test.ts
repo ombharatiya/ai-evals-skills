@@ -2,12 +2,10 @@
  * Runs the real run-eval CLI against a fake Messages API on localhost, so the
  * release-gate decisions are checked end to end. No network, no API key.
  */
-import { execFile } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { afterAll, beforeAll, describe as group, expect, it } from "vitest";
 import { describe, makeConfig } from "../src/judge.js";
 import { noChangeHalfwidth, rowsForIndifference } from "../src/gate.js";
@@ -15,9 +13,8 @@ import { estimateCost } from "../src/judge.js";
 import { annotationText, showIds } from "../src/run-eval.js";
 import { readText } from "../src/data.js";
 import type Anthropic from "@anthropic-ai/sdk";
+import { cli, writeLines } from "./helpers.js";
 
-const run = promisify(execFile);
-const root = new URL("..", import.meta.url).pathname;
 let server: Server;
 let baseUrl = "";
 
@@ -44,23 +41,9 @@ afterAll(() => {
   server.close();
 });
 
-function writeLines(path: string, rows: unknown[]) {
-  writeFileSync(path, rows.map((r) => JSON.stringify(r) + "\n").join(""));
-  return path;
-}
-
 async function runEval(dir: string, args: string[], env: Record<string, string> = {}) {
   const out = join(dir, "runs");
-  let code = 0;
-  let stdout = "";
-  try {
-    ({ stdout } = await run(join(root, "node_modules/.bin/tsx"), [join(root, "src/run-eval.ts"), ...args, "--out", out], {
-      env: { ...process.env, GITHUB_ACTIONS: "", ANTHROPIC_API_KEY: "test-key", ANTHROPIC_BASE_URL: baseUrl, EVAL_BUDGET_USD: "", ...env },
-    }));
-  } catch (err) {
-    code = (err as { code?: number }).code ?? 1;
-    stdout = (err as { stdout?: string }).stdout ?? "";
-  }
+  const { code, stdout } = await cli("run-eval.ts", [...args, "--out", out], { ANTHROPIC_API_KEY: "test-key", ANTHROPIC_BASE_URL: baseUrl, ...env });
   const runDir = readdirSync(out).filter((d) => d.endsWith("-eval")).sort().pop()!;
   return { code, stdout, summary: JSON.parse(readFileSync(join(out, runDir, "summary.json"), "utf8")) };
 }
@@ -98,6 +81,70 @@ group("run-eval CLI", () => {
     expect(r.summary.verdict).toBe("invalid");
     expect(r.summary.problems.some((p: string) => p.includes("passing test read"))).toBe(true);
     expect(r.summary).not.toHaveProperty("pass_rate_corrected");
+  }, 60_000);
+});
+
+group("run-eval without a judge, and with a different one", () => {
+  const latest = (dir: string) => join(dir, "runs", readdirSync(join(dir, "runs")).sort().pop()!);
+
+  it("runs code checks only, with no key", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cli-"));
+    const data = writeLines(join(dir, "data.jsonl"), [
+      { id: "a", query: "q", response: "30 days", must_include: ["30 days"] },
+      { id: "b", query: "q", response: "90 days", must_not_include: ["90 days"] },
+    ]);
+    const page = join(dir, "page.md");
+    writeFileSync(page, "earlier step\n");
+    const onGitHub = { GITHUB_STEP_SUMMARY: page, GITHUB_SERVER_URL: "https://github.com", GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "7" };
+    let r = await runEval(dir, ["--data", data, "--checks-only"], { ANTHROPIC_API_KEY: "", ANTHROPIC_BASE_URL: "http://127.0.0.1:9", ...onGitHub });
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("judge=none");
+    expect(r.summary.judge).toBeNull();
+    const rows = readFileSync(join(latest(dir), "results.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(rows.map((x) => [x.passed, x.judged, x.judge_id])).toEqual([[true, false, null], [false, false, null]]);
+    expect(rows[0]).toMatchObject({ query: "q", response: "30 days" });
+    const report = readFileSync(join(latest(dir), "report.md"), "utf8");
+    expect(report).toContain("### Evals, code checks only: BASELINE");
+    expect(report).toContain("(https://github.com/o/r/actions/runs/7). [How to read this]");
+    expect(readFileSync(page, "utf8")).toBe("earlier step\n" + report); // the run's page on GitHub Actions
+    // A failing regression row still blocks.
+    writeLines(data, [{ id: "a", query: "q", response: "", must_pass: true }]);
+    r = await runEval(dir, ["--data", data, "--checks-only"], { ANTHROPIC_API_KEY: "" });
+    expect([r.code, r.summary.verdict]).toEqual([1, "block"]);
+  }, 60_000);
+
+  it("never compares pass rates from different judges", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cli-"));
+    const rubric = join(dir, "rubric.md");
+    writeFileSync(rubric, "R");
+    const data = writeLines(join(dir, "data.jsonl"), Array.from({ length: 40 }, (_, i) => ({ id: "r" + i, query: "q", response: "fine" })));
+    const judged = ["--data", data, "--rubric", rubric, "--indifference", "0.2"];
+    const checks = ["--data", data, "--checks-only", "--indifference", "0.2"];
+    await runEval(dir, judged);
+    const byJudge = join(latest(dir), "results.jsonl");
+    await runEval(dir, checks);
+    const byChecks = join(latest(dir), "results.jsonl");
+    let r = await runEval(dir, [...judged, "--baseline", byJudge]);
+    expect([r.code, r.summary.verdict]).toEqual([0, "ship"]);
+    r = await runEval(dir, [...checks, "--baseline", byChecks]);
+    expect([r.code, r.summary.verdict]).toEqual([0, "ship"]);
+    r = await runEval(dir, [...checks, "--baseline", byJudge]);
+    expect(r.summary.problems[0]).toContain("this run is code checks only");
+    r = await runEval(dir, [...judged, "--baseline", byChecks]);
+    expect(r.summary.problems[0]).toContain("baseline is code checks only");
+    // The rubric changed, so the old baseline answers a different question.
+    writeFileSync(rubric, "R2");
+    r = await runEval(dir, [...judged, "--baseline", byJudge]);
+    expect([r.code, r.summary.verdict]).toEqual([1, "invalid"]);
+    expect(r.summary.problems[0]).toContain("different judge");
+  }, 60_000);
+
+  it("asks for a rubric or --checks-only", async () => {
+    const both = await cli("run-eval.ts", ["--data", "x", "--checks-only", "--rubric", "y"]);
+    const neither = await cli("run-eval.ts", ["--data", "x"]);
+    expect([both.code, neither.code]).toEqual([2, 2]);
+    expect(both.stderr).toContain("runs no judge");
+    expect(neither.stderr).toContain("--checks-only");
   }, 60_000);
 });
 

@@ -1,0 +1,144 @@
+# Evals on pull requests, in two jobs:
+#
+#   smoke  Your app answers the regression inputs, and the code checks read the
+#          answers. No judge, so no judge key and no judge cost.
+#   gate   The calibrated judge scores the gate set, compares it with the
+#          baseline and posts the result on the pull request. It stays off until
+#          you commit evals/calibration.json: a judge that nobody has checked
+#          against human labels can't decide a release.
+#
+# To set it up:
+#
+#   1. Save this file as .github/workflows/evals.yml and edit the env block.
+#   2. If your app needs packages or keys, add them where the comments say so.
+#   3. To turn the gate on, calibrate the judge, save the passing test run's
+#      summary.json as evals/calibration.json, and add the ANTHROPIC_API_KEY
+#      secret to the repository.
+#   4. When a version has proven itself in production, save its results.jsonl
+#      (in that run's eval-run artifact) as evals/baseline.jsonl.
+#
+# GitHub gives pull requests from forks no secrets, so they skip both jobs.
+# Don't switch to pull_request_target: it would run a stranger's code with your
+# keys. The eval-run artifact holds your queries and answers, and on a public
+# repository anyone can download it.
+
+name: Evals
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evals-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: evals # so every path below starts from this folder
+
+env:
+  APP: src/example-app.ts:answer # yours: path/to/file.ts:function, such as ../src/bot.ts:answer
+  INPUTS: data/inputs.example.jsonl # the gate set: an id and a query per line
+  REGRESSION: data/regression.example.jsonl # failures you fixed: every one has to keep passing
+  LABELED: data/labeled.example.jsonl # the human labels you calibrated with
+  RUBRIC: rubrics/refund_policy.md
+  WATCH: . # gate only the changes to these paths, such as: src prompts evals (from the repository root)
+  EVAL_BUDGET_USD: "5" # judge calls stop here
+
+jobs:
+  smoke:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      gate: ${{ steps.gate.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # with its parents, to see what the pull request changes
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      # - run: npm ci # your app's packages
+      #   working-directory: .
+      - name: Get answers from the app
+        run: npm run --silent generate -- --inputs "$REGRESSION" --app "$APP" --out runs/answers.jsonl
+        # env: # your app's keys
+        #   MY_APP_KEY: ${{ secrets.MY_APP_KEY }}
+      - name: Check the answers
+        run: npm run --silent eval -- --data runs/answers.jsonl --checks-only
+      - name: Should the gate run?
+        id: gate
+        if: github.event_name == 'pull_request'
+        run: |
+          if [ ! -f calibration.json ]; then
+            echo "::notice title=The release gate is off::Calibrate the judge and commit evals/calibration.json to turn it on."
+          elif git -C "$GITHUB_WORKSPACE" diff --quiet HEAD^1 HEAD -- $WATCH; then
+            echo "The gate has nothing to do: no change under $WATCH"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  gate:
+    needs: smoke
+    if: needs.smoke.outputs.gate == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: write # to post the result
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      # - run: npm ci # your app's packages
+      #   working-directory: .
+      - name: Get answers from the app
+        run: npm run --silent generate -- --inputs "$INPUTS" --inputs "$REGRESSION" --app "$APP" --out runs/answers.jsonl
+        # env: # your app's keys
+        #   MY_APP_KEY: ${{ secrets.MY_APP_KEY }}
+      - name: Judge the answers and compare with the baseline
+        # Use the same --model, --effort, --seed and --few-shots as in calibration.
+        run: |
+          if [ -f baseline.jsonl ]; then baseline="--baseline baseline.jsonl"; fi
+          npm run --silent eval -- --data runs/answers.jsonl --rubric "$RUBRIC" --labeled "$LABELED" \
+            --calibration calibration.json --fail-on investigate $baseline
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # For a judge from another provider, use these instead:
+          # JUDGE_API_KEY: ${{ secrets.JUDGE_API_KEY }}
+          # JUDGE_BASE_URL: https://api.openai.com/v1
+          # JUDGE_MODEL: <the model you calibrated>
+          # JUDGE_PRICE: <USD per million input tokens>,<per million output tokens>
+      - name: Post the result on the pull request
+        if: ${{ !cancelled() }} # a failed gate is the one to read
+        run: |
+          report=$(ls runs/*-eval/report.md | tail -n 1)
+          [ -n "$report" ] || exit 0
+          comments="repos/$GITHUB_REPOSITORY/issues/$PR/comments"
+          mine='.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- ai-evals -->"))) | .id'
+          id=$(gh api "$comments" --paginate --jq "$mine" | head -n 1)
+          if [ -n "$id" ]; then
+            gh api --silent -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$report"
+          else
+            gh api --silent "$comments" -F "body=@$report"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: eval-run
+          path: evals/runs/
+          if-no-files-found: ignore

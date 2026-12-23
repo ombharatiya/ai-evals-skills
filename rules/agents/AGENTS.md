@@ -35,7 +35,8 @@ explain a choice.
 
 ## Judge prompt shape
 
-1. Role and exact definitions.
+1. Role, exact definitions, and the facts to check against: the policy, a reference answer or
+   the retrieved context.
 2. "PASS if X. FAIL if Y, even if the rest of the response is correct. When in doubt, FAIL
    and explain why."
 3. 2 or 3 few-shot examples from train, including one FAIL that looks like a pass.
@@ -52,9 +53,22 @@ explain a choice.
   test once.
 - Human agreement: kappa at least 0.6 to proceed, 0.8 for a gold set or a release gate.
 
-## Starters
+## Tools
 
-Python and TypeScript harnesses (judge, calibration, release gate):
-https://github.com/ombharatiya/ai-evals-skills/tree/main/starters
+Offline commands that save you from building a viewer or doing statistics by hand. They run with
+[uv](https://docs.astral.sh/uv/), need no API key, and send no data anywhere:
+
+```bash
+uvx --from git+https://github.com/ombharatiya/ai-evals-skills ai-evals <command>
+```
+
+- `audit .` finds what a repo's evals are missing, with file and line.
+- `view traces.jsonl` lets a person read and label traces in the browser. It keeps running, so
+  start it in the background, give them the link it prints, and wait for them to finish.
+- `rate results.jsonl`, `compare baseline.jsonl candidate.jsonl`,
+  `check-judge labels.jsonl verdicts.jsonl`, `kappa anita.jsonl ben.jsonl` and
+  `size --change 5` give every number its interval. Never work one out by hand.
+- `init python --ci` or `init typescript --ci` adds a working harness to `evals/` (code checks,
+  judge, calibration, release gate) and a GitHub Actions workflow.
 
 Full guidance, with sources: https://github.com/ombharatiya/ai-evals-skills/tree/main/skills/ai-evals
