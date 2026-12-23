@@ -10,7 +10,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { describe as group, expect, it } from "vitest";
 import { barFailures, calibrate } from "../src/calibrate.js";
 import { loadJsonl, splitRows, type Row } from "../src/data.js";
-import { claudeJudge, describe, estimateCost, JudgeError, makeConfig, pickFewShots, renderSystem, type Verdict } from "../src/judge.js";
+import { claudeJudge, describe, estimateCost, JudgeError, makeConfig, pickFewShots, priceKnown, renderSystem, renderUser, type Verdict } from "../src/judge.js";
 import { correctedPassRate, roganGladen, scoreRows, type RowResult } from "../src/run-eval.js";
 import { Budget, judgeRows } from "../src/runner.js";
 
@@ -73,6 +73,36 @@ group("claude judge", () => {
       expect(err).toBeInstanceOf(JudgeError);
       expect((err as JudgeError).costUsd).toBeGreaterThan(0);
     }
+  });
+
+  it("counts only a finished answer", async () => {
+    // schema_enforcement_failed arrives with HTTP 200 and text that may look like a verdict.
+    for (const reason of ["schema_enforcement_failed", "pause_turn", "model_context_window_exceeded"]) {
+      const { client } = fakeClient(message(verdictJson("PASS"), { stop_reason: reason }));
+      const err = await claudeJudge(makeConfig("R"), client)(ROW).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(JudgeError);
+      expect((err as JudgeError).message).toContain(reason);
+      expect((err as JudgeError).costUsd).toBeGreaterThan(0);
+    }
+  });
+
+  it("takes your own price for a model without one", async () => {
+    const config = makeConfig("R", { model: "claude-new" });
+    expect(priceKnown(config)).toBe(false);
+    config.price = [1, 2];
+    expect(priceKnown(config)).toBe(true);
+    const { client } = fakeClient(message(verdictJson("PASS"), { model: "claude-new" }));
+    expect((await claudeJudge(config, client)(ROW)).costUsd).toBeCloseTo((1000 * 1 + 400 * 2) / 1e6, 12);
+  });
+
+  it("shows the judge the context only when a row has it", () => {
+    const row: Row = { id: "a", query: "q", response: "r" };
+    expect(renderUser(row)).toBe("Grade this response.\n\n<query>q</query>\n\n<response>r</response>");
+    expect(renderUser({ ...row, context: ["p1", "p2"] })).toBe(
+      "Grade this response.\n\n<query>q</query>\n\n<context>p1\n\np2</context>\n\n<response>r</response>",
+    );
+    const shot: Row = { ...row, label: "FAIL", context: "p1" };
+    expect(renderSystem(makeConfig("R", { fewShots: [shot] }))).toContain("<query>q</query>\n<context>p1</context>\n<response>r</response>");
   });
 
   it("flags a fallback verdict and prices each call at its own model", async () => {
@@ -170,6 +200,18 @@ group("pipeline", () => {
     expect(barFailures(summary, 0.9, 0.6, 30).some((r) => r.includes("FAIL rows in this split"))).toBe(true);
   });
 
+  it("doesn't let draft labels calibrate a judge", async () => {
+    const rows = loadJsonl(data("labeled.example.jsonl"), true);
+    const dev = splitRows(rows)[1];
+    const { judge } = fakeJudge(Object.fromEntries(dev.map((r) => [r.id, r.label!]))); // agrees with every label
+    const reasons = async (part: Row[]) =>
+      barFailures(await calibrate({ rows, judge, config: makeConfig("R"), splitName: "dev", splitRows: part, outDir: mkdtempSync(join(tmpdir(), "calib-")) }), 0.9, 0.6, 1);
+    expect(await reasons(dev)).toEqual([]);
+    expect(await reasons(dev.map((r) => ({ ...r, provisional: true })))).toEqual([
+      dev.length + " labels in this split are drafts (provisional): a person has to confirm them",
+    ]);
+  });
+
   it("fails a test read with missing verdicts and writes no test disagreements", async () => {
     const rows = loadJsonl(data("labeled.example.jsonl"), true);
     const test = splitRows(rows)[2];
@@ -203,6 +245,13 @@ group("pipeline", () => {
     expect(seen).not.toContain("o-010");
     expect(results.get("o-008")!.passed).toBe(false);
     expect(results.get("o-001")!.passed).toBe(true);
+  });
+
+  it("keeps the labels of each input in the results", async () => {
+    const rows: Row[] = [{ id: "a", query: "q", response: "r", labels: { feature: "refunds" } }, { id: "b", query: "q", response: "r" }];
+    const [a, b] = await scoreRows(rows, null);
+    expect(a!.labels).toEqual({ feature: "refunds" });
+    expect(b).not.toHaveProperty("labels");
   });
 
   it("charges failed calls against the budget and stops new ones", async () => {

@@ -1,5 +1,7 @@
-The text in skills/ and rules/ is licensed under the Creative Commons
-Attribution 4.0 International License (CC BY 4.0).
+The text in skills/, commands/ and rules/ is licensed under the Creative Commons
+Attribution 4.0 International License (CC BY 4.0). The code in
+skills/ai-evals/scripts/ is not covered by it: that folder has its own MIT
+license.
 
 Copyright (c) 2026 Om Bharatiya, https://www.aievals.co
 

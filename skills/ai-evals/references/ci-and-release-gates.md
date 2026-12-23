@@ -15,6 +15,19 @@ https://www.aievals.co/learn/production/drift-detection
 | Full | 100 to 500 labeled examples with the calibrated judge; quality, cost and latency with intervals | 5 to 15 minutes, tens of dollars | PRs that change prompts, models or retrieval, and merge candidates |
 | Nightly | expanded regression, contamination probes, robustness sweeps (for example 5 formats x 3 seeds), drift comparison | larger | nightly |
 
+On GitHub, `init --ci` (see the tools in [SKILL.md](../SKILL.md)) adds a workflow with the first
+two tiers and the rules below built in:
+
+- **smoke**, on every push: the app answers the regression inputs, and
+  `run_eval --checks-only` reads the answers. It needs no judge key.
+- **gate**, on pull requests that touch the paths in its `WATCH` setting, once
+  `evals/calibration.json` is committed: the judge scores the gate set, the result is compared
+  with `evals/baseline.jsonl`, and one comment on the pull request shows it.
+
+The baseline is the `results.jsonl` of the version in production. Replace it by hand after a new
+version has held up there. The nightly tier isn't in the template: add a scheduled job when you
+have a larger set to run. In another CI system, run the same commands.
+
 Rules:
 
 - Keep the judge out of the smoke tier. Prefer assertions to judges in CI.

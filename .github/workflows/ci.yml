@@ -9,8 +9,28 @@ permissions:
   contents: read
 
 jobs:
+  # The command-line tools: standard library only, so there is nothing to install.
+  tools:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python-version: "3.9" }
+          - { os: ubuntu-latest, python-version: "3.14" }
+          - { os: macos-latest, python-version: "3.13" }
+          - { os: windows-latest, python-version: "3.13" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m unittest discover -s tests
+
   python:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       matrix:
         python-version: ["3.10", "3.12"]
@@ -24,9 +44,14 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[dev]"
       - run: pytest -q
+      - name: Run the example evals, without a judge
+        run: |
+          python -m evals.generate --inputs data/inputs.example.jsonl --inputs data/regression.example.jsonl --app evals.example_app:answer --out runs/answers.jsonl
+          python -m evals.run_eval --data runs/answers.jsonl --checks-only
 
   typescript:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: starters/typescript
@@ -40,10 +65,55 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: Run the example evals, without a judge
+        run: |
+          npm run generate -- --inputs data/inputs.example.jsonl --inputs data/regression.example.jsonl --app src/example-app.ts:answer --out runs/answers.jsonl
+          npm run eval -- --data runs/answers.jsonl --checks-only
+
+  # What a new user gets: the package, a fresh harness and the newest dependencies.
+  new-project:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, typescript]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+      - name: Run init, then the commands it prints
+        run: |
+          mkdir "$RUNNER_TEMP/app" && cd "$RUNNER_TEMP/app"
+          uvx --from "$GITHUB_WORKSPACE" ai-evals init "$LANGUAGE" --ci | tee printed.txt
+          sed -n '/^Try it/,/^Then read/s/^  //p' printed.txt > try.sh
+          bash -ex try.sh
+        env:
+          LANGUAGE: ${{ matrix.language }}
+      - name: The judge loads with the newest SDK
+        working-directory: ${{ runner.temp }}/app
+        run: |
+          if [ -f evals/package.json ]; then
+            npm --prefix evals run typecheck
+          else
+            python -m pip install --quiet -r evals/requirements.txt
+            python -m evals.calibrate --help > /dev/null
+          fi
+      - name: The workflow it adds is valid
+        working-directory: ${{ runner.temp }}/app
+        run: uvx --from actionlint-py==1.7.12.25 actionlint .github/workflows/evals.yml
 
   skill:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - name: Check skill frontmatter and links
+      - name: Check the skill, the rules, the versions and the links
         run: python3 scripts/check_skill.py

@@ -5,25 +5,46 @@ A trace file is JSON Lines, one object per line:
     {"id": "t-001", "query": "...", "response": "...", "label": "PASS"}
 
 `label` is the human verdict (PASS or FAIL) and is required for calibration.
-For scoring new outputs it is optional. Optional code-check fields:
-`must_include`, `must_not_include` (lists of strings) and `max_words` (int).
-A row with `"must_pass": true` belongs to the regression set and must pass
-for the release gate to pass.
+For scoring new outputs it is optional. A row with `"must_pass": true` belongs
+to the regression set and must pass for the release gate to pass.
+
+Optional fields:
+
+- `provisional`: true on a label that is only a draft. `calibrate` doesn't accept
+  those until a person confirms them.
+- `context`: what the answer had to be based on, a string or a list of strings.
+  The judge sees it, so put retrieved passages here for a RAG app.
+- `tool_calls`: what an agent did, a list of tool names or of
+  {"name": ..., "args": ...}.
+- `labels`: what kind of input this is, such as {"feature": "refunds"}. Results
+  keep it, so you can read the pass rate of each kind.
+- for the code checks: `must_include`, `must_not_include`, `must_call`,
+  `must_not_call` (lists of strings) and `max_words` (a number).
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import math
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 LABELS = ("PASS", "FAIL")
+LIST_FIELDS = ("must_include", "must_not_include", "must_call", "must_not_call")
 
 Row = dict[str, Any]
 
 
 JSON_SPACE = " \t\r\n"
+
+# Where runs go: next to data/ when the harness lives in one folder of your
+# repo (the layout `ai-evals init` makes), else runs/ in the current folder.
+_HERE = Path(__file__).resolve().parent
+RUNS = "runs"
+if (_HERE / "data").is_dir():
+    _RUNS, _CWD = _HERE / "runs", Path.cwd().resolve()
+    RUNS = str(_RUNS.relative_to(_CWD) if _CWD in _RUNS.parents else _RUNS)
 
 
 def read_text(path: str | Path) -> str:
@@ -46,7 +67,35 @@ def jsonl_lines(path: str | Path):
             yield lineno, line
 
 
-def load_jsonl(path: str | Path, require_label: bool = False) -> list[Row]:
+def _strings(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+def _check_optional_fields(row: Row, where: str) -> None:
+    """Report a wrong type with its line number, before a run spends anything on it."""
+    for name in LIST_FIELDS:
+        value = row.get(name)
+        if isinstance(value, str):
+            row[name] = [value]  # one string is a list of one, not a list of letters
+        elif value is not None and not _strings(value):
+            raise ValueError(f"{where}: '{name}' must be a list of strings")
+    limit = row.get("max_words")
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit < 0):
+        raise ValueError(f"{where}: 'max_words' must be a number")
+    for name in ("must_pass", "provisional"):
+        if not isinstance(row.get(name, False), bool):
+            raise ValueError(f"{where}: '{name}' must be true or false")
+    context = row.get("context")
+    if context is not None and not isinstance(context, str) and not _strings(context):
+        raise ValueError(f"{where}: 'context' must be a string or a list of strings")
+    calls = row.get("tool_calls")
+    if calls is not None and not (isinstance(calls, list) and all(
+            isinstance(c, str) or (isinstance(c, dict) and isinstance(c.get("name"), str)) for c in calls)):
+        raise ValueError(f"{where}: 'tool_calls' must be a list of tool names, or of objects with a 'name'")
+
+
+def load_jsonl(path: str | Path, require_label: bool = False,
+               fields: tuple[str, ...] = ("id", "query", "response")) -> list[Row]:
     rows: list[Row] = []
     seen: set[str] = set()
     for lineno, line in jsonl_lines(path):
@@ -56,7 +105,7 @@ def load_jsonl(path: str | Path, require_label: bool = False) -> list[Row]:
             raise ValueError(f"{path}:{lineno}: not valid JSON ({exc.msg})") from exc
         if not isinstance(row, dict):
             raise ValueError(f"{path}:{lineno}: each line must be a JSON object")
-        for field in ("id", "query", "response"):
+        for field in fields:
             if not isinstance(row.get(field), str):
                 raise ValueError(f"{path}:{lineno}: '{field}' must be a string")
         if row["id"] in seen:
@@ -70,6 +119,7 @@ def load_jsonl(path: str | Path, require_label: bool = False) -> list[Row]:
             row["label"] = label
         elif require_label:
             raise ValueError(f"{path}:{lineno}: 'label' is required here")
+        _check_optional_fields(row, f"{path}:{lineno}")
         rows.append(row)
     if not rows:
         raise ValueError(f"{path}: no rows")
@@ -91,8 +141,26 @@ def dumps(value: Any, **kwargs: Any) -> str:
     return json.dumps(json_safe(value), ensure_ascii=False, allow_nan=False, **kwargs)
 
 
+def write_text(path: str | Path, text: str) -> None:
+    """UTF-8 with LF line endings on every platform."""
+    Path(path).write_bytes(text.encode("utf-8"))
+
+
 def write_jsonl(path: str | Path, rows: list[Row]) -> None:
-    Path(path).write_text("".join(dumps(r) + "\n" for r in rows), encoding="utf-8")
+    write_text(path, "".join(dumps(r) + "\n" for r in rows))
+
+
+def run_dir(out: str | Path, name: str) -> Path:
+    """An unused folder name for one run, such as runs/20260131T101500Z-eval.
+
+    The caller creates it once there is something to save, so a run that stops
+    on a wrong key leaves nothing behind. Two runs in one second get two names,
+    and names always sort in the order the runs finished.
+    """
+    when = datetime.now(timezone.utc)
+    while (path := Path(out) / f"{when:%Y%m%dT%H%M%SZ}-{name}").exists():
+        when += timedelta(seconds=1)
+    return path
 
 
 def file_sha256(path: str | Path) -> str:

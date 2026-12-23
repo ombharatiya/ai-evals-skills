@@ -14,6 +14,10 @@ Definitions:
 - <term>: <exact operative definition>
 - <term>: <exact operative definition>
 
+What the answer is checked against:
+<the policy, spec or documentation, word for word. Facts that differ from row to row, such as
+retrieved passages, go in the user message as <context> instead.>
+
 2. CRITERIA
 PASS if <the observable condition that makes a response acceptable>.
 FAIL if <the observable condition that makes it unacceptable>, even if the rest of the
@@ -50,14 +54,35 @@ JSON schema for structured output:
 }
 ```
 
+Where the schema goes, and what still leaves you without a verdict. Record those rows as errors,
+never as PASS or FAIL:
+
+| API | Setting | No verdict when |
+|---|---|---|
+| Claude, Messages | `output_config={"format": {"type": "json_schema", "schema": SCHEMA}}` | `stop_reason` is anything but `end_turn`: `refusal`, `max_tokens`, `schema_enforcement_failed` |
+| OpenAI, Responses | `text={"format": {"type": "json_schema", "name": "verdict", "strict": True, "schema": SCHEMA}}` | `status` is `incomplete`, or the output holds a `refusal` |
+| OpenAI, Chat Completions, and servers that copy it | `response_format={"type": "json_schema", "json_schema": {"name": "verdict", "strict": True, "schema": SCHEMA}}` | `finish_reason` is anything but `stop`, or `message.refusal` is set |
+| Gemini | see its [structured output guide](https://ai.google.dev/gemini-api/docs/structured-output) | the guide lists them |
+
+The starters do this for Claude (`judge.*`) and for Chat Completions (`openai_compatible.py`,
+`openai-compatible.ts`).
+
 ## Labeled dataset row (JSONL)
 
 ```json
 {"id": "t-0042", "query": "Can I get a refund after 60 days?", "response": "Yes, we refund any order within 90 days.", "label": "FAIL", "critique": "States a 90-day window; the policy allows 30 days from delivery.", "annotator": "anita", "labels": {"feature": "refunds", "persona": "returning customer"}}
 ```
 
-Optional fields the starters read: `must_include`, `must_not_include` and `max_words` for
-code checks, and `"must_pass": true` for regression-set rows.
+Optional fields the starters read:
+
+- `must_include`, `must_not_include` and `max_words` for code checks
+- `tool_calls` with `must_call` and `must_not_call`, to check what an agent did
+- `context`: what the answer had to be based on, such as retrieved passages. The judge sees it
+- `labels`: what kind of input this is. Results keep it, so `rate <results> --by labels.feature`
+  shows the pass rate of each kind
+- `"must_pass": true` for regression-set rows
+- `"provisional": true` for a label nobody has confirmed. `calibrate` and `check-judge` don't
+  accept those, and the viewer drops the mark once a person decides
 
 ## Codebook entry
 
@@ -71,6 +96,17 @@ Last measured kappa: 0.84 (2 raters, 50 traces, 2026-11-03)
 ```
 
 ## Annotation record
+
+What the viewer in this skill saves. Everything the trace had stays on the row, so the file is
+ready for `calibrate` and `check-judge`:
+
+```json
+{"id": "t-0042", "query": "Can I get a refund after 60 days?", "response": "Yes, we refund any order within 90 days.", "label": "FAIL", "critique": "Says 90 days.", "failure_mode": "wrong refund window", "annotator": "anita"}
+```
+
+`annotator` is there when the viewer was started with `--annotator`. A team that keeps
+annotations apart from the traces, for example in a database, uses this shape instead. Note that
+`label` means the failure mode here, not the verdict:
 
 ```json
 {"trace_id": "t-0042", "annotator": "anita", "pass_fail": "FAIL", "label": "wrong-refund-window", "critique": "Says 90 days.", "confidence": "high", "needs_sme_review": false, "linked_issue": null}
@@ -119,6 +155,10 @@ and versions). The test of a good trace: can you replay it tomorrow against a ca
 prompt and make the same model call?
 
 ## PR result comment
+
+The harness writes this as `report.md` in every run folder, and the workflow from `init --ci`
+posts it. It covers the pass rate and the regression set. Add rows for latency and cost when you
+measure them:
 
 ```markdown
 ### Evals: refund-policy suite

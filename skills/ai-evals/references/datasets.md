@@ -46,6 +46,9 @@ subsets, the synthetic part isn't probing the same surface.
   retrieval sets built from a source document.
 - Mark bootstrap labels `"provisional": true`, with an owner and a date by which a person
   replaces them. Don't leave provisional labels in for two quarters.
+- A set whose questions, answers and labels are all made up is a smoke test. It shows that the
+  judge runs and catches obvious mistakes. It can't show how the judge does on real answers, so
+  don't report recall from it.
 - Propose-and-dispose works (SPADE, Shankar et al., https://arxiv.org/abs/2401.03038): a
   model proposes assertions or labels, and a labeled sample decides which to keep. The
   disposal step has to be able to reject.

@@ -26,3 +26,12 @@ def test_checks_read_expectations_from_the_row():
 
 def test_empty_response_fails():
     assert not by_name(run_checks(row(response="   ")))["not_empty"].passed
+
+
+def test_agent_tool_checks():
+    row = {"id": "a", "query": "q", "response": "Done.", "must_call": ["lookup_order"], "must_not_call": ["issue_refund"]}
+    by_name = {c.name: c for c in run_checks({**row, "tool_calls": [{"name": "lookup_order", "args": {"id": 7}}]})}
+    assert by_name["must_call"].passed and by_name["must_not_call"].passed
+    by_name = {c.name: c for c in run_checks({**row, "tool_calls": ["issue_refund"]})}
+    assert by_name["must_call"].detail == "never called: lookup_order" and by_name["must_not_call"].detail == "called: issue_refund"
+    assert not {c.name: c for c in run_checks(row)}["must_call"].passed  # no calls recorded

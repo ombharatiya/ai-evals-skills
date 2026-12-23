@@ -98,19 +98,39 @@ the last measured kappa. Template in [templates.md](templates.md).
 
 ## The trace viewer
 
-Annotators shouldn't read raw JSON. Build a small viewer
-(https://www.aievals.co/learn/error-analysis/the-data-viewer) with:
+Annotators shouldn't read raw JSON. This skill has a viewer, so don't build one:
 
-- the input, output and tool calls rendered side by side
-- copy-whole-trace
-- filters on any field; the queue that matters most is "judge said FAIL and no human
-  label yet"
-- inline annotation that saves on every keystroke
-- no charts and no AI-suggested critiques on day one
+```bash
+python3 <this skill's folder>/scripts/evals.py view evals/data/traces.jsonl --sample 100
+```
 
-Annotation records: `trace_id`, `annotator` (one per person, never shared), `pass_fail`,
-`label`, `critique`, and optionally `confidence`, `needs_sme_review`, `linked_issue`. Back
-up the labels file. It can't be regenerated.
+- It reads JSON Lines, JSON and CSV, and works out the format of common exports. If it guesses
+  the wrong field, name it: `--query-field inputs.question`, `--response-field`, `--id-field`.
+- P, F and U mark a trace pass, fail or unsure. The reader writes one line on the first thing
+  that went wrong. Labels save as they type, to `traces.labeled.jsonl` next to the traces, with
+  the unsure ones in `traces.unsure.jsonl`.
+- Context, retrieved passages and tool calls show next to the answer. A judge's verdict stays
+  hidden until the reader asks for it, so it can't sway them. `--verdicts <file>` adds verdicts
+  from another file.
+- `--html review.html` writes one page to send to a domain expert. They label it in any browser
+  and send back the file it downloads.
+- `--annotator anita` starts blank and saves separately, for two people labeling the same
+  traces. `kappa` then compares the two files.
+- `--mode "wrong refund window"` labels one failure mode only. That's the set a judge for that
+  mode is calibrated on.
+
+Naming the failure modes is a second step. Once at least 30 traces are read, group the notes,
+have the person correct the groups, and write each name into the `failure_mode` field of its
+rows. The viewer shows the names after a reload and takes edits to them. Then count:
+
+```bash
+python3 <this skill's folder>/scripts/evals.py rate evals/data/traces.labeled.jsonl
+```
+
+Commit the labels file. It can't be regenerated.
+
+If the team needs more than this, such as shared queues or a hosted tool, the guide lists what a
+viewer has to do: https://www.aievals.co/learn/error-analysis/the-data-viewer.
 
 ## Dimensional sampling
 

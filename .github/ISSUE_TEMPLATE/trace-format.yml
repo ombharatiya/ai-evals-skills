@@ -1,0 +1,23 @@
+name: A file it can't read
+description: Your traces come from a tool or in a shape that view or convert doesn't understand
+body:
+  - type: input
+    id: source
+    attributes:
+      label: Where does the file come from?
+      placeholder: "An export from ..., a table in Postgres, our own logs"
+    validations:
+      required: true
+  - type: textarea
+    id: row
+    attributes:
+      label: One row
+      description: Keep the field names and the nesting. Replace every private value with something made up.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: said
+    attributes:
+      label: What did the tool say?
+      render: text

@@ -1,10 +1,10 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe as group, expect, it } from "vitest";
 import { runChecks } from "../src/checks.js";
 import { numberFlag } from "../src/cli.js";
-import { classCounts, dumps, loadJsonl, splitRows, writeJsonl, type Row } from "../src/data.js";
+import { classCounts, dumps, loadJsonl, runDir, splitRows, writeJsonl, type Row } from "../src/data.js";
 import { band, newcombePaired, noChangeHalfwidth, pairedDelta, rowsForIndifference, type Delta } from "../src/gate.js";
 
 const rows = (nPass: number, nFail: number, prefix = ""): Row[] => [
@@ -39,6 +39,29 @@ group("data", () => {
     expect(() => loadJsonl(file, true)).toThrow(/required/);
     writeFileSync(file, "[1, 2]\n");
     expect(() => loadJsonl(file)).toThrow(/object/);
+  });
+
+  it("checks optional fields and names the line", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "evals-")), "rows.jsonl");
+    for (const [field, value, ok] of [
+      ["must_include", "30 days", true], ["must_include", ["30 days"], true], ["must_include", [30], false],
+      ["must_call", { a: 1 }, false], ["max_words", 60, true], ["max_words", "60", false], ["max_words", true, false],
+      ["must_pass", true, true], ["must_pass", "false", false], ["provisional", true, true], ["provisional", "no", false], ["context", "text", true], ["context", ["a", "b"], true],
+      ["context", [{ text: "a" }], false], ["tool_calls", ["a", { name: "b", args: {} }], true], ["tool_calls", [{ tool: "b" }], false],
+    ] as [string, unknown, boolean][]) {
+      writeFileSync(file, JSON.stringify({ id: "a", query: "q", response: "r", [field]: value }) + "\n");
+      // One string is a list of one, not a list of letters.
+      if (ok) expect((loadJsonl(file)[0] as unknown as Record<string, unknown>)[field]).toEqual(value === "30 days" ? ["30 days"] : value);
+      else expect(() => loadJsonl(file)).toThrow("rows.jsonl:1: '" + field + "' must be");
+    }
+  });
+
+  it("gives two runs in one second two folders that sort in order", () => {
+    const out = mkdtempSync(join(tmpdir(), "evals-"));
+    const first = runDir(out, "eval");
+    mkdirSync(first);
+    const second = runDir(out, "eval");
+    expect(second > first).toBe(true);
   });
 
   it("splits disjoint, complete and near the fractions", () => {
@@ -86,6 +109,16 @@ group("checks and flags", () => {
     expect(runChecks(row).map((c) => c.name)).toEqual(["not_empty"]);
     const failed = runChecks({ ...row, must_include: ["30 days"], must_not_include: ["business"], max_words: 3 });
     expect(failed.filter((c) => !c.passed).map((c) => c.name)).toEqual(["must_include", "must_not_include", "max_words"]);
+  });
+
+  it("checks the tools an agent called", () => {
+    const row: Row = { id: "a", query: "q", response: "Done.", must_call: ["lookup_order"], must_not_call: ["issue_refund"] };
+    const byName = (r: Row) => Object.fromEntries(runChecks(r).map((c) => [c.name, c]));
+    let checks = byName({ ...row, tool_calls: [{ name: "lookup_order", args: { id: 7 } }] });
+    expect([checks.must_call!.passed, checks.must_not_call!.passed]).toEqual([true, true]);
+    checks = byName({ ...row, tool_calls: ["issue_refund"] });
+    expect([checks.must_call!.detail, checks.must_not_call!.detail]).toEqual(["never called: lookup_order", "called: issue_refund"]);
+    expect(byName(row).must_call!.passed).toBe(false); // no calls recorded
   });
 
   it("rejects bad numeric flags", () => {

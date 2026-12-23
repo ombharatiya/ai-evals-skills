@@ -107,3 +107,67 @@ def test_without_an_iteration_breakdown_the_served_model_is_priced():
     usage = SimpleNamespace(input_tokens=1000, output_tokens=400, cache_creation_input_tokens=0,
                             cache_read_input_tokens=0, iterations=None)
     assert estimate_cost("claude-opus-5-5", usage, "claude-opus-4-8") == pytest.approx((1000 * 5 + 400 * 25) / 1e6)
+
+
+def test_only_a_finished_answer_counts():
+    # schema_enforcement_failed arrives with HTTP 200 and text that may look like a verdict.
+    for reason in ("schema_enforcement_failed", "pause_turn", "model_context_window_exceeded"):
+        judge = ClaudeJudge(JudgeConfig(rubric="R"), client=StubClient(message(stop_reason=reason)))
+        with pytest.raises(JudgeError, match=reason) as err:
+            judge({"id": "a", "query": "q", "response": "r"})
+        assert err.value.cost_usd > 0
+
+
+def test_your_own_price_covers_a_model_without_one():
+    config = JudgeConfig(rubric="R", model="claude-new")
+    assert not config.price_known
+    config.price = (1.0, 2.0)
+    assert config.price_known
+    judge = ClaudeJudge(config, client=StubClient(message(model="claude-new")))
+    assert judge({"id": "a", "query": "q", "response": "r"}).cost_usd == pytest.approx((1000 * 1 + 400 * 2) / 1e6)
+
+
+def test_context_reaches_the_judge_only_when_a_row_has_it():
+    from evals.judge import render_user
+
+    row = {"id": "a", "query": "q", "response": "r"}
+    assert render_user(row) == "Grade this response.\n\n<query>q</query>\n\n<response>r</response>"
+    assert render_user({**row, "context": ["p1", "p2"]}) == (
+        "Grade this response.\n\n<query>q</query>\n\n<context>p1\n\np2</context>\n\n<response>r</response>")
+    shot = {**row, "label": "FAIL", "context": "p1"}
+    assert "<query>q</query>\n<context>p1</context>\n<response>r</response>" in render_system(JudgeConfig(rubric="R", few_shots=[shot]))
+
+
+def test_an_empty_variable_counts_as_unset():
+    # GitHub Actions passes a variable that isn't configured as an empty string.
+    import os
+    import subprocess
+    import sys
+
+    env = {**os.environ, "JUDGE_MODEL": "", "JUDGE_EFFORT": ""}
+    code = "from evals.judge import DEFAULT_MODEL, DEFAULT_EFFORT; print(DEFAULT_MODEL, DEFAULT_EFFORT)"
+    assert subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True).stdout.split() == ["claude-opus-5-5", "medium"]
+
+
+def test_only_the_claude_judge_needs_the_sdk(tmp_path):
+    import json
+    import os
+    import subprocess
+    import sys
+
+    data = tmp_path / "data.jsonl"
+    data.write_text(json.dumps({"id": "a", "query": "q", "response": "r"}) + "\n")
+    rubric = tmp_path / "rubric.md"
+    rubric.write_text("R")
+    (tmp_path / "no_sdk.py").write_text(
+        "import sys\n"
+        "sys.modules['anthropic'] = None  # import anthropic now raises ModuleNotFoundError\n"
+        "from evals.run_eval import main\n"
+        "sys.exit(main(sys.argv[1:]))\n")
+
+    def run(*args):
+        cmd = [sys.executable, str(tmp_path / "no_sdk.py"), "--data", str(data), "--out", str(tmp_path / "runs"), *args]
+        return subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.getcwd()})
+    assert run("--checks-only").returncode == 0
+    done = run("--rubric", str(rubric))
+    assert done.returncode == 2 and "pip install" in done.stderr and "Traceback" not in done.stderr

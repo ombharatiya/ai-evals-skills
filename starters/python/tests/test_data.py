@@ -80,3 +80,20 @@ def test_example_dataset_splits_into_both_classes():
 
 def test_dumps_writes_nan_as_null():
     assert dumps({"x": float("nan"), "y": [1.0, float("inf")]}) == '{"x": null, "y": [1.0, null]}'
+
+
+@pytest.mark.parametrize("field,value,ok", [
+    ("must_include", "30 days", True), ("must_include", ["30 days"], True), ("must_include", [30], False),
+    ("must_call", {"a": 1}, False), ("max_words", 60, True), ("max_words", "60", False), ("max_words", True, False),
+    ("must_pass", True, True), ("must_pass", "false", False), ("provisional", True, True), ("provisional", "no", False), ("context", "text", True), ("context", ["a", "b"], True),
+    ("context", [{"text": "a"}], False), ("tool_calls", ["a", {"name": "b", "args": {}}], True), ("tool_calls", [{"tool": "b"}], False),
+])
+def test_optional_fields_are_checked_with_a_line_number(tmp_path, field, value, ok):
+    path = tmp_path / "rows.jsonl"
+    path.write_text(json.dumps({"id": "a", "query": "q", "response": "r", field: value}) + "\n")
+    if ok:
+        # One string is a list of one, not a list of letters.
+        assert load_jsonl(path)[0][field] == (["30 days"] if value == "30 days" else value)
+    else:
+        with pytest.raises(ValueError, match=f"rows.jsonl:1: '{field}' must be"):
+            load_jsonl(path)

@@ -1,0 +1,22 @@
+name: Something else is broken
+description: A tool, a starter, a slash command, the install or the docs
+labels: [bug]
+body:
+  - type: textarea
+    id: did
+    attributes:
+      label: What did you do, and what happened?
+      description: The command or the request, and the output. Replace anything private.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+  - type: input
+    id: where
+    attributes:
+      label: Your setup
+      placeholder: "ai-evals 1.1.0, Python 3.12, Windows 11, Claude Code 2.1.300"
+    validations:
+      required: true

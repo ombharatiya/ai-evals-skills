@@ -36,6 +36,16 @@ def test_calibrate_writes_a_run_folder(tmp_path):
     assert any("FAIL rows in this split" in r for r in reasons)
 
 
+def test_draft_labels_cannot_calibrate_a_judge(tmp_path):
+    rows = load_jsonl(DATA / "labeled.example.jsonl", require_label=True)
+    _, dev, _ = split_rows(rows)
+    judge = FakeJudge({r["id"]: r["label"] for r in dev})  # agrees with every label
+    assert bar_failures(calibrate(rows, judge, JudgeConfig(rubric="R"), "dev", dev, tmp_path / "a"), 0.9, 0.6, 1) == []
+    drafts = [{**r, "provisional": True} for r in dev]
+    reasons = bar_failures(calibrate(rows, judge, JudgeConfig(rubric="R"), "dev", drafts, tmp_path / "b"), 0.9, 0.6, 1)
+    assert reasons == [f"{len(dev)} labels in this split are drafts (provisional): a person has to confirm them"]
+
+
 def test_test_split_skips_disagreements_and_fails_on_missing_verdicts(tmp_path):
     rows = load_jsonl(DATA / "labeled.example.jsonl", require_label=True)
     _, _, test = split_rows(rows)
@@ -62,6 +72,13 @@ def test_score_rows_runs_code_checks_before_the_judge():
     assert "o-010" not in judge.seen and results["o-010"]["passed"] is False  # over max_words
     assert results["o-008"]["judge"] == "FAIL" and results["o-008"]["passed"] is False
     assert results["o-001"]["passed"] is True and results["o-001"]["must_pass"] is True
+
+
+def test_results_keep_the_labels_of_each_input():
+    rows = [{"id": "a", "query": "q", "response": "r", "labels": {"feature": "refunds"}}, {"id": "b", "query": "q", "response": "r"}]
+    a, b = score_rows(rows, None)
+    assert a["labels"] == {"feature": "refunds"}
+    assert "labels" not in b
 
 
 def test_budget_charges_failed_calls_and_stops_new_ones():
@@ -296,3 +313,76 @@ def test_ids_cannot_inject_workflow_commands(tmp_path, monkeypatch, capsys):
 
 def test_annotations_escape_text_from_the_data():
     assert annotation_text("id 100%\nnext") == "id 100%25%0Anext"
+
+
+def test_checks_only_needs_no_judge(tmp_path, monkeypatch, capsys):
+    import evals.run_eval as run_eval
+
+    monkeypatch.setattr(run_eval, "ClaudeJudge", lambda config: pytest.fail("no judge should run"))
+    data = _write_rows(tmp_path / "data.jsonl", [{"id": "a", "query": "q", "response": "30 days", "must_include": ["30 days"]},
+                                                 {"id": "b", "query": "q", "response": "90 days", "must_not_include": ["90 days"]}])
+    assert run_eval_main(["--data", str(data), "--checks-only", "--out", str(tmp_path / "runs")]) == 0
+    folder = next((tmp_path / "runs").glob("*-eval"))
+    rows = [json.loads(x) for x in (folder / "results.jsonl").read_text().splitlines()]
+    assert [(r["passed"], r["judged"], r["judge_id"]) for r in rows] == [(True, False, None), (False, False, None)]
+    assert rows[0]["query"] == "q" and rows[0]["response"] == "30 days"
+    assert not (folder / "rubric.md").exists() and json.loads((folder / "summary.json").read_text())["judge"] is None
+    assert "judge=none" in capsys.readouterr().out
+    # A failing regression row still blocks.
+    _write_rows(data, [{"id": "a", "query": "q", "response": "", "must_pass": True}])
+    assert run_eval_main(["--data", str(data), "--checks-only", "--out", str(tmp_path / "runs")]) == 1
+
+
+def test_checks_only_takes_no_judge_flags(capsys):
+    with pytest.raises(SystemExit):
+        run_eval_main(["--data", "x", "--checks-only", "--rubric", "y"])
+    with pytest.raises(SystemExit):
+        run_eval_main(["--data", "x"])
+    assert "--checks-only" in capsys.readouterr().err
+
+
+def test_pass_rates_from_different_judges_are_never_compared(tmp_path, monkeypatch):
+    rows = [{"id": f"r{i}", "query": "q", "response": "fine"} for i in range(40)]
+    data = _write_rows(tmp_path / "data.jsonl", rows)
+    rubric = tmp_path / "rubric.md"
+    rubric.write_text("R")
+    judged = ["--data", str(data), "--rubric", str(rubric), "--indifference", "0.2"]
+    code, _ = _run(tmp_path, monkeypatch, judged)
+    same = str(next((tmp_path / "runs").glob("*-eval/results.jsonl")))
+    code, summary = _run(tmp_path, monkeypatch, [*judged, "--baseline", same])
+    assert code == 0 and summary["verdict"] == "ship"
+    # The rubric changed, so the old baseline answers a different question.
+    rubric.write_text("R2")
+    code, summary = _run(tmp_path, monkeypatch, [*judged, "--baseline", same])
+    assert code == 1 and summary["verdict"] == "invalid" and "different judge" in summary["problems"][0]
+    # Code checks against a judged run, and the other way round.
+    checks = ["--data", str(data), "--checks-only", "--indifference", "0.2"]
+    code, summary = _run(tmp_path, monkeypatch, [*checks, "--baseline", same])
+    assert code == 1 and "this run is code checks only" in summary["problems"][0]
+    code, _ = _run(tmp_path, monkeypatch, checks)
+    plain = str(sorted((tmp_path / "runs").glob("*-eval/results.jsonl"))[-1])
+    code, summary = _run(tmp_path, monkeypatch, [*judged, "--baseline", plain])
+    assert code == 1 and "baseline is code checks only" in summary["problems"][0]
+    code, summary = _run(tmp_path, monkeypatch, [*checks, "--baseline", plain])
+    assert code == 0 and summary["verdict"] == "ship"
+
+
+def test_two_runs_in_one_second_keep_two_folders_in_order(tmp_path):
+    from evals.data import run_dir
+
+    first = run_dir(tmp_path, "eval")
+    first.mkdir()
+    second = run_dir(tmp_path, "eval")
+    assert second != first and sorted([second.name, first.name]) == [first.name, second.name]
+
+
+def test_ctrl_c_stops_new_calls(monkeypatch):
+    calls = []
+
+    def interrupted(row):
+        calls.append(row["id"])
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        judge_rows(interrupted, [{"id": str(i), "query": "q", "response": "r"} for i in range(50)], workers=1)
+    assert len(calls) == 1

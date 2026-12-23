@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable, TypeVar
 
 from .judge import Judge, JudgeError, Verdict
 
 Row = dict[str, Any]
+T = TypeVar("T")
 
 
 # The error on a row the budget kept from running. calibrate looks for it.
@@ -66,6 +68,43 @@ class Outcome:
     error: str | None = None
 
 
+def map_rows(work: Callable[[Row], T], rows: list[Row], workers: int, doing: str) -> list[T]:
+    """Run `work` on every row in a thread pool and return the results in order.
+
+    The first exception, or Ctrl+C, stops the rows that haven't started and is
+    raised once the ones in flight finish. A terminal gets a progress line.
+    """
+    stop = threading.Event()
+    lock = threading.Lock()
+    show = sys.stderr.isatty() and len(rows) > 1
+    done = 0
+
+    def one(row: Row) -> T | None:
+        nonlocal done
+        if stop.is_set():
+            return None  # never read: the exception that set `stop` is raised below
+        try:
+            result = work(row)
+        except BaseException:
+            stop.set()
+            raise
+        with lock:
+            done += 1
+            if show:
+                print(f"\r{doing} {done}/{len(rows)}", end="", file=sys.stderr, flush=True)
+        return result
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        try:
+            return list(pool.map(one, rows))  # type: ignore[arg-type]
+        except BaseException:
+            stop.set()
+            raise
+        finally:
+            if show:
+                print("\r" + " " * (len(doing) + 24) + "\r", end="", file=sys.stderr, flush=True)
+
+
 def judge_rows(judge: Judge, rows: list[Row], workers: int = 4, budget: Budget | None = None) -> list[Outcome]:
     """Judge every row. A row-level failure becomes an Outcome with an error.
 
@@ -73,11 +112,8 @@ def judge_rows(judge: Judge, rows: list[Row], workers: int = 4, budget: Budget |
     and is raised after the calls already in flight finish.
     """
     budget = budget or Budget()
-    stop = threading.Event()
 
     def one(row: Row) -> Outcome:
-        if stop.is_set():
-            return Outcome(row, error="not run: the run stopped on an earlier error")
         try:
             budget.check()
         except BudgetExceeded as exc:
@@ -87,11 +123,7 @@ def judge_rows(judge: Judge, rows: list[Row], workers: int = 4, budget: Budget |
         except JudgeError as exc:
             budget.add(exc.cost_usd)
             return Outcome(row, error=str(exc))
-        except Exception:
-            stop.set()
-            raise
         budget.add(verdict.cost_usd)
         return Outcome(row, verdict=verdict)
 
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        return list(pool.map(one, rows))
+    return map_rows(one, rows, workers, "judging")
